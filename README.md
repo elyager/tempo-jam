@@ -1,74 +1,168 @@
-## TempoJam
+# TempoJam
 
-A two-thumb world-groove rhythm game for Reddit. TempoJam teaches reggae,
-salsa, samba, cumbia, funk, and Afrobeat through call-and-response phrases,
-segmented beat wheels, drum notation, Daily Jam leaderboards, and no-fail
-practice. A six-stop Demo Tour gives judges a fast, unranked walkthrough of
-every featured groove and all four difficulty tiers.
+TempoJam is a free, two-thumb rhythm-learning game for Reddit communities. It
+is designed for players ages 13 and older, including people with no musical
+experience. Players listen to a short drum phrase, follow animated beat wheels
+and standard rhythm notation, and play the phrase back with two large drum
+pads. TempoJam includes reggae, salsa, samba, cumbia, funk, and Afrobeat
+grooves.
 
-- [Devvit](https://developers.reddit.com/): A way to build and deploy immersive games on Reddit
-- [Vite](https://vite.dev/): For compiling the webView
-- [Phaser](https://phaser.io/): 2D game engine
-- [Hono](https://hono.dev/): For backend logic
-- [TypeScript](https://www.typescriptlang.org/): For type safety
+When a moderator installs TempoJam, the app automatically creates the first
+TempoJam Daily post. It creates one new Daily post each day at **00:05 UTC**.
+Moderators can also use **Create a new post** from the subreddit app menu; the
+app reuses that day's post instead of creating a duplicate. TempoJam does not
+require installation settings, payments, external accounts, external services,
+or access to content outside the community where it is installed.
 
-## Getting Started
+TempoJam is independently developed. It is not affiliated with, sponsored by,
+or endorsed by Reddit.
 
-> Make sure you have Node 22 downloaded on your machine before running!
+## Install and configure
+
+After the public version is approved, a moderator can install TempoJam from the
+Reddit App Directory. No configuration is required.
+
+Installation grants the app permission to:
+
+- Create and manage TempoJam custom posts and the optional Daily Score thread.
+- Store game scores and player state in Devvit Redis.
+- Run the daily post scheduler.
+- Let a signed-in player explicitly post a score comment as themselves.
+- Let a signed-in player explicitly join the community.
+- Record built-in Devvit journey telemetry for app starts, play sessions, and
+  optional social actions.
+
+The app does not post a score comment or join a community without a separate,
+clearly labeled action from the player.
+
+## Moderator operations
+
+- **On install:** TempoJam creates or reuses the current day's Daily post.
+- **Daily schedule:** A new Daily post is created at 00:05 UTC.
+- **Create manually:** Open the subreddit app menu and select **Create a new
+  post**. If today's post already exists, TempoJam opens that post.
+- **Removing a post:** When a TempoJam post is deleted, its stored leaderboard,
+  displayed usernames, attempts, and post metadata are deleted automatically.
+- **Support:** Players can select **Contact support** in the game to open Reddit
+  Modmail for `r/tempo_jam`.
+
+## How to play
+
+### First screen
+
+The inline post shows today's groove, tempo, leaderboard activity, time until
+the next Daily Jam, and a **Play Daily** button. The inline view does not scroll.
+Selecting the button opens the full game.
+
+### Daily Jam
+
+Daily Jam gives every player on a post the same deterministic rhythm sequence.
+The player listens to each phrase and plays it back with the LOW and HIGH pads.
+TempoJam grades each hit as Perfect, Good, or Miss. A completed signed-in run is
+replayed and validated on the server before its score is accepted.
+
+Each signed-in player receives one ranked entry per Daily post. Guests can play
+without ranking. The leaderboard shows Reddit usernames, scores, nearby rivals,
+and daily streak information.
+
+After a ranked run, score sharing is optional. **Comment My Score** first shows
+the complete comment and the account that will post it. The player must then
+select **Post as u/username**. The comment is posted as that user beneath the
+app's Daily Score thread. Joining is also optional and uses a separate **Join
+r/community** button.
+
+### Practice
+
+Practice is unranked and has no fail state. Players can choose any included
+groove, one of four difficulty tiers, and a tempo from 70% to 120%. Practice
+does not post or subscribe on the player's behalf.
+
+### Demo Tour
+
+Demo Tour is an unranked six-stop walkthrough covering every groove and all
+four difficulty tiers. Players may replay, move backward or forward, skip a
+challenge, or exit without changing the leaderboard.
+
+### Controls and accessibility
+
+- Mobile and tablet: use the two on-screen drum pads; simultaneous touches are
+  supported.
+- Desktop: use the on-screen pads or the displayed keyboard controls.
+- Sound can be muted inside the game.
+- Layouts adapt to portrait, landscape, mobile, and desktop viewports.
+- Reduced-motion preferences disable nonessential result animations.
+
+## Player data, privacy, and deletion
+
+TempoJam stores only the data needed for gameplay and community features:
+
+- Reddit user ID and username for ranked scores and leaderboard display.
+- Validated score, attempt state, streak state, and the posts where the player
+  ranked.
+- A temporary marker after the player selects **Join r/community** so the app
+  can avoid showing the action repeatedly.
+- Pending run input for server validation.
+- Local device preferences for sound, tutorial completion, practice settings,
+  and the last Daily visit. These never leave the device except for the
+  separate built-in telemetry events described above.
+
+Pending runs expire after one hour. User-linked scores, usernames, attempts,
+streaks, join markers, player-post indexes, and post metadata expire after 30
+days. TempoJam does not sell, export, profile, or use this data for advertising
+or model training. Devvit journey telemetry is processed through Reddit's
+built-in analytics service.
+
+A signed-in player can select **Delete my data** on the main menu and then
+**Confirm delete data**. This removes their active TempoJam scores, displayed
+usernames, attempts, streak, join marker, player-post index, and local device
+preferences. The action is permanent. Players can report privacy or support
+issues through **Contact support**.
+
+## Developer deployment
+
+TempoJam requires Node.js 22 and a Reddit developer account.
 
 1. Run `npm install`.
-2. Run `npm run login` and connect the Devvit CLI to your Reddit developer account.
-3. Change the `name` in `devvit.json` if `tempo-jam` is not available for your account.
-4. Run `npm run dev` to start a live Reddit playtest.
+2. Run `npm run login`.
+3. Use `npm run dev` for a live playtest in `r/tempo_jam_dev`.
+4. Use `npm run testers:deploy` to type-check, lint, upload, and install a
+   private candidate in `r/tempo_jam_dev`.
+5. After mobile, web, moderator, regular-user, and guest testing passes, run
+   `npm run launch` to type-check, lint, build, and submit a patch version for
+   public App Directory review.
 
-## Private tester access
+Useful commands:
 
-TempoJam can be tested by invited Reddit users before it is published. The
-private build is installed in `r/tempo_jam_dev`, which must remain under 200
-members while it is used as a Devvit test subreddit.
+- `npm run build`: Build the client and server.
+- `npm run deploy`: Type-check, lint, and privately upload a version.
+- `npm run type-check`: Check TypeScript types.
+- `npm run lint`: Run ESLint.
+- `npm run test`: Run the rhythm-engine and API test suite. Testing is performed
+  manually by the project owner for launch candidates.
 
-1. Run `npm run testers:deploy` to type-check, lint, privately upload, and
-   install the latest build in `r/tempo_jam_dev`. This does not publish the app.
-2. In the subreddit's **Mod Tools > User Management > Approved**, add each
-   tester's Reddit username. Approved users can open the private subreddit but
-   do not need to be moderators or Devvit developers.
-3. Share the TempoJam Daily post from `https://reddit.com/r/tempo_jam_dev` with
-   the testers. Installing the app creates the first Daily post, and moderators
-   can use **Create a new post** from the subreddit app menu when needed.
+## Architecture
 
-For live development, `npm run dev` installs each saved change in the same test
-subreddit. The last playtest build remains installed after the command is
-stopped, so invited testers can keep playing it.
+- `src/shared/rhythm.ts`: Groove catalog, daily selection, phrase generation,
+  scoring, and deterministic server replay.
+- `src/server/trpc.ts`: Bootstrap, run validation, leaderboard, social-action,
+  and player-data deletion procedures backed by Devvit Redis.
+- `src/server/core/post.ts`: Idempotent Daily post and score-thread creation.
+- `src/client/scenes`: Responsive Phaser menu, tutorial, game, and results
+  screens.
+- `src/client/audio/RhythmAudio.ts`: Sample playback and synthesized
+  accompaniment scheduled with the Web Audio clock.
 
-## Commands
-
-- `npm run dev`: Starts a development server where you can develop your application live on Reddit.
-- `npm run build`: Builds your client and server projects
-- `npm run deploy`: Uploads a new version of your app
-- `npm run testers:deploy`: Uploads and installs a private tester build in `r/tempo_jam_dev`
-- `npm run launch`: Publishes your app for review
-- `npm run login`: Logs your CLI into Reddit
-- `npm run type-check`: Checks client, server, and shared TypeScript types
-- `npm run lint`: Runs ESLint across the TypeScript source
-- `npm run test`: Runs the deterministic rhythm-engine and API tests
-
-## Game architecture
-
-- `src/shared/rhythm.ts`: curated pattern catalog, UTC daily selection, phrase
-  generation, scoring, and server replay
-- `src/server/trpc.ts`: typed bootstrap, run, score submission, and leaderboard
-  procedures backed by Devvit Redis
-- `src/client/scenes`: responsive Phaser menu, tutorial, game, and results scenes
-- `src/client/audio/RhythmAudio.ts`: original procedural percussion synthesis
-
-## Asset credits
+## Assets and licenses
 
 - Drum crew character atlas: original artwork generated for TempoJam with the
-  built-in OpenAI image-generation tool, July 2026.
-- Percussion and accompaniment: original real-time Web Audio synthesis. No
-  third-party recordings or copyrighted songs are included.
-- VexFlow is used to render conventional rhythm notation under the MIT license.
+  OpenAI image-generation tool in July 2026.
+- Drum samples: processed excerpts from SM Drums 1.2 by Scott McLean, Tod
+  Stillwell, and Suleiman Ali, released to the public domain. Processing and
+  source details are in `public/assets/audio/SOURCE.md`.
+- Additional percussion and accompaniment are synthesized in real time with
+  the Web Audio API.
+- VexFlow renders conventional rhythm notation under the MIT License.
+- Phaser, Hono, tRPC, Vite, TypeScript, and the bundled Fontsource packages are
+  used under their respective open-source licenses.
 
-## Credits
-
-Thanks to the Phaser team for [providing a great template](https://github.com/phaserjs/template-vite-ts)!
+TempoJam source code is provided under the BSD 3-Clause License in `LICENSE`.

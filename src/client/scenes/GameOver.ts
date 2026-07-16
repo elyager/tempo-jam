@@ -200,7 +200,7 @@ export class GameOver extends Scene {
       )
       .setOrigin(0, 0.5);
     const statusText = this.sharePreview
-      ? `COMMENT PREVIEW // ${this.sharePreview}`
+      ? `COMMENT PREVIEW // THIS WILL POST AS u/${appState.bootstrap?.username ?? 'you'}: ${this.sharePreview}`
       : this.scoreShared
         ? 'SCORE COMMENT POSTED // SHARING REMAINS OPTIONAL'
         : results?.submissionError
@@ -296,7 +296,9 @@ export class GameOver extends Scene {
           this,
           width / 2 - buttonWidth * 0.54,
           socialY,
-          this.sharePreview ? 'Post This Comment' : 'Comment My Score',
+          this.sharePreview
+            ? `Post as u/${appState.bootstrap?.username ?? 'you'}`
+            : 'Comment My Score',
           () => void this.handleScoreComment(),
           {
             width: buttonWidth,
@@ -312,7 +314,7 @@ export class GameOver extends Scene {
           socialY,
           appState.bootstrap?.joined
             ? 'Community Joined ✓'
-            : 'Join for Tomorrow',
+            : `Join r/${appState.bootstrap?.subredditName ?? 'tempo_jam'}`,
           () => void this.handleJoin(),
           {
             width: buttonWidth,

@@ -139,6 +139,7 @@ class AppState {
       const daily = getDailyConfig();
       const fallback: BootstrapResponse = {
         postId: '',
+        subredditName: 'tempo_jam',
         username: null,
         ranked: false,
         daily,
@@ -263,6 +264,18 @@ class AppState {
     const response = await trpc.social.joinCommunity.mutate();
     if (this.bootstrap) this.bootstrap.joined = true;
     recordSocialInteraction('community_join');
+    return response.message;
+  }
+
+  async deleteMyData(): Promise<string> {
+    const response = await trpc.privacy.deleteMyData.mutate();
+    localStorage.removeItem(SETTINGS_KEY);
+    localStorage.removeItem(LAST_DAILY_VISIT_KEY);
+    this.settings = defaultSettings();
+    await this.loadBootstrap();
+    this.startRun = null;
+    this.results = null;
+    this.pendingDailySubmission = null;
     return response.message;
   }
 

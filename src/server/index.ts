@@ -4,7 +4,6 @@ import { getRequestListener } from '@hono/node-server';
 import { createServer, getServerPort } from '@devvit/web/server';
 import { createTelemetryRouter } from '@devvit/analytics/server/reddit';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
-import { forms } from './routes/forms';
 import { menu } from './routes/menu';
 import { schedulerRoutes } from './routes/scheduler';
 import { triggers } from './routes/triggers';
@@ -14,7 +13,6 @@ const app = new Hono();
 const internal = new Hono();
 
 internal.route('/menu', menu);
-internal.route('/form', forms);
 internal.route('/triggers', triggers);
 internal.route('/scheduler', schedulerRoutes);
 

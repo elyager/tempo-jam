@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type {
   BootstrapResponse,
   DailyConfig,
+  DeletePlayerDataResponse,
   LeaderboardEntry,
   PhraseLog,
   RivalState,
@@ -15,6 +16,16 @@ import type {
 } from '../shared/api';
 import { GENRES, getDailyConfig, replayRun } from '../shared/rhythm';
 import { findOrCreateContextScoreThread } from './core/post';
+import {
+  RETENTION_SECONDS,
+  attemptsKey,
+  joinedKey,
+  leaderboardKey,
+  namesKey,
+  playerPostsKey,
+  postMetadataKey,
+  streakKey,
+} from './core/keys';
 
 type UserIdentity = {
   id: string | null;
@@ -32,6 +43,7 @@ export type TempoStore = {
   del: (key: string) => Promise<void>;
   expire: (key: string, seconds: number) => Promise<void>;
   zAdd: (key: string, member: SortedEntry) => Promise<number>;
+  zRem: (key: string, members: string[]) => Promise<number>;
   zScore: (key: string, member: string) => Promise<number | undefined>;
   zRange: (
     key: string,
@@ -42,6 +54,7 @@ export type TempoStore = {
   zCard: (key: string) => Promise<number>;
   zRank: (key: string, member: string) => Promise<number | undefined>;
   hSet: (key: string, values: Record<string, string>) => Promise<number>;
+  hDel: (key: string, fields: string[]) => Promise<number>;
   hMGet: (key: string, fields: string[]) => Promise<(string | null)[]>;
   hGet?: (key: string, field: string) => Promise<string | undefined>;
   hSetNX?: (
@@ -56,6 +69,7 @@ export type TempoServices = {
   createRunId: () => string;
   getUser: () => UserIdentity;
   getPostId?: () => string | null;
+  getSubredditName?: () => string;
   joinCommunity?: () => Promise<void>;
   shareScoreComment?: (text: string) => Promise<void>;
   store: TempoStore;
@@ -86,9 +100,7 @@ type CompetitionState = {
 
 const t = initTRPC.create();
 const publicProcedure = t.procedure;
-const RETENTION_SECONDS = 60 * 24 * 60 * 60;
-const STREAKS_KEY = 'tempojam:streaks:v1';
-const JOINED_KEY = 'tempojam:joined:v1';
+const MAX_PLAYER_POSTS = 32;
 
 const hitSchema = z.object({
   voice: z.enum(['low', 'high']),
@@ -129,24 +141,8 @@ const storedStreakSchema = z.object({
   freezeWeekKey: z.string().nullable(),
 });
 
-function leaderboardKey(postId: string): string {
-  return `tempojam:leaderboard:v2:${postId}`;
-}
-
-function namesKey(postId: string): string {
-  return `tempojam:names:v2:${postId}`;
-}
-
-function attemptsKey(postId: string): string {
-  return `tempojam:attempts:v1:${postId}`;
-}
-
 function runKey(runId: string): string {
   return `tempojam:run:${runId}`;
-}
-
-function postMetadataKey(postId: string): string {
-  return `tempojam:post:v1:${postId}`;
 }
 
 function parseStoredRun(value: string): StoredRun {
@@ -230,8 +226,8 @@ async function getStoredStreak(
   store: TempoStore,
   userId: string | null
 ): Promise<StoredStreak> {
-  if (!userId || !store.hGet) return emptyStoredStreak();
-  const stored = await store.hGet(STREAKS_KEY, userId);
+  if (!userId) return emptyStoredStreak();
+  const stored = await store.get(streakKey(userId));
   if (!stored) return emptyStoredStreak();
   const parsed: unknown = JSON.parse(stored);
   return storedStreakSchema.parse(parsed);
@@ -245,8 +241,32 @@ async function recordStreak(
 ): Promise<StreakState> {
   const stored = await getStoredStreak(store, userId);
   const next = advanceStreak(stored, dateKey);
-  await store.hSet(STREAKS_KEY, { [userId]: JSON.stringify(next) });
+  await store.set(streakKey(userId), JSON.stringify(next));
+  await store.expire(streakKey(userId), RETENTION_SECONDS);
   return publicStreak(next, now);
+}
+
+async function getPlayerPosts(
+  store: TempoStore,
+  userId: string
+): Promise<string[]> {
+  const stored = await store.get(playerPostsKey(userId));
+  if (!stored) return [];
+  const parsed: unknown = JSON.parse(stored);
+  return z.array(z.string()).max(MAX_PLAYER_POSTS).parse(parsed);
+}
+
+async function rememberPlayerPost(
+  store: TempoStore,
+  userId: string,
+  postId: string
+): Promise<void> {
+  const existing = await getPlayerPosts(store, userId);
+  const next = [...existing.filter((value) => value !== postId), postId].slice(
+    -MAX_PLAYER_POSTS
+  );
+  await store.set(playerPostsKey(userId), JSON.stringify(next));
+  await store.expire(playerPostsKey(userId), RETENTION_SECONDS);
 }
 
 async function getDailyForPost(
@@ -434,12 +454,13 @@ export function createTempoRouter(services: TempoServices) {
             leaderboardEntries(services.store, postId, user.id, 0, 9),
             competitionState(services.store, postId, user.id),
             getStoredStreak(services.store, user.id),
-            user.id && services.store.hGet
-              ? services.store.hGet(JOINED_KEY, user.id)
+            user.id
+              ? services.store.get(joinedKey(user.id))
               : Promise.resolve(undefined),
           ]);
         return {
           postId,
+          subredditName: services.getSubredditName?.() ?? 'tempo_jam',
           username: user.username,
           ranked: user.id !== null && daily.dateKey === getDailyConfig(services.now()).dateKey,
           daily,
@@ -576,6 +597,11 @@ export function createTempoRouter(services: TempoServices) {
                 attemptsKey(storedRun.postId),
                 RETENTION_SECONDS
               ),
+              rememberPlayerPost(
+                services.store,
+                user.id,
+                storedRun.postId
+              ),
             ]);
           }
 
@@ -680,10 +706,60 @@ export function createTempoRouter(services: TempoServices) {
             });
           }
           await services.joinCommunity();
-          await services.store.hSet(JOINED_KEY, { [user.id]: '1' });
+          await services.store.set(joinedKey(user.id), '1');
+          await services.store.expire(
+            joinedKey(user.id),
+            RETENTION_SECONDS
+          );
           return {
             success: true,
             message: 'Joined! Tomorrow’s Daily Jam can now find you in your feed.',
+          };
+        }
+      ),
+    }),
+    privacy: t.router({
+      deleteMyData: publicProcedure.mutation(
+        async (): Promise<DeletePlayerDataResponse> => {
+          const user = services.getUser();
+          if (!user.id) {
+            throw new TRPCError({
+              code: 'UNAUTHORIZED',
+              message: 'Sign in to delete your TempoJam data.',
+            });
+          }
+          const userId = user.id;
+
+          const indexedPosts = await getPlayerPosts(services.store, userId);
+          const postIds = [
+            ...new Set([...indexedPosts, currentPostId(services)]),
+          ];
+          const removed = await Promise.all(
+            postIds.map(async (postId) => {
+              const removedScores = await services.store.zRem(
+                leaderboardKey(postId),
+                [userId]
+              );
+              await Promise.all([
+                services.store.hDel(namesKey(postId), [userId]),
+                services.store.hDel(attemptsKey(postId), [userId]),
+              ]);
+              return removedScores;
+            })
+          );
+          await Promise.all([
+            services.store.del(streakKey(userId)),
+            services.store.del(joinedKey(userId)),
+            services.store.del(playerPostsKey(userId)),
+          ]);
+
+          return {
+            success: true,
+            removedScoreCount: removed.reduce(
+              (total, count) => total + count,
+              0
+            ),
+            message: 'Your TempoJam scores and player data were deleted.',
           };
         }
       ),
@@ -699,12 +775,14 @@ const liveStore: TempoStore = {
   del: (key) => redis.del(key),
   expire: (key, seconds) => redis.expire(key, seconds),
   zAdd: (key, member) => redis.zAdd(key, member),
+  zRem: (key, members) => redis.zRem(key, members),
   zScore: (key, member) => redis.zScore(key, member),
   zRange: (key, start, stop, reverse) =>
     redis.zRange(key, start, stop, { by: 'rank', reverse }),
   zCard: (key) => redis.zCard(key),
   zRank: (key, member) => redis.zRank(key, member),
   hSet: (key, values) => redis.hSet(key, values),
+  hDel: (key, fields) => redis.hDel(key, fields),
   hMGet: (key, fields) => redis.hMGet(key, fields),
   hGet: (key, field) => redis.hGet(key, field),
   hSetNX: (key, field, value) => redis.hSetNX(key, field, value),
@@ -718,6 +796,7 @@ export const appRouter = createTempoRouter({
     username: context.username ?? null,
   }),
   getPostId: () => context.postId ?? null,
+  getSubredditName: () => context.subredditName,
   joinCommunity: () => reddit.subscribeToCurrentSubreddit(),
   shareScoreComment: async (text) => {
     const scoreThread = await findOrCreateContextScoreThread();

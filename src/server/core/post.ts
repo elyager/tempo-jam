@@ -2,11 +2,13 @@ import { context, reddit, redis } from '@devvit/web/server';
 import { z } from 'zod';
 import type { DailyConfig } from '../../shared/api';
 import { GENRES, getDailyConfig } from '../../shared/rhythm';
+import {
+  RETENTION_SECONDS,
+  dailyPostKey,
+  postMetadataKey,
+} from './keys';
 
-const DAILY_POSTS_KEY = 'tempojam:daily-posts:v1';
-const POST_METADATA_PREFIX = 'tempojam:post:v1:';
 const SCORE_THREAD_MARKER = 'TEMPOJAM DAILY SCORE THREAD';
-const RETENTION_SECONDS = 60 * 24 * 60 * 60;
 const CREATION_LOCK_MS = 10 * 60 * 1000;
 
 const dailyConfigSchema = z.object({
@@ -29,10 +31,6 @@ export type DailyPostResult = {
   postId: string;
   created: boolean;
 };
-
-export function postMetadataKey(postId: string): string {
-  return `${POST_METADATA_PREFIX}${postId}`;
-}
 
 export async function getPostMetadata(
   postId: string
@@ -116,7 +114,8 @@ export async function createDailyPost(
   now = new Date()
 ): Promise<DailyPostResult> {
   const daily = getDailyConfig(now);
-  const existing = await redis.hGet(DAILY_POSTS_KEY, daily.dateKey);
+  const key = dailyPostKey(daily.dateKey);
+  const existing = await redis.get(key);
   if (existing) {
     if (!existing.startsWith('creating:')) {
       return { postId: existing, created: false };
@@ -128,17 +127,16 @@ export async function createDailyPost(
     ) {
       throw new Error('Daily Jam creation is already in progress.');
     }
-    await redis.hDel(DAILY_POSTS_KEY, [daily.dateKey]);
+    await redis.del(key);
   }
 
   const lockValue = `creating:${now.getTime()}`;
-  const claimed = await redis.hSetNX(
-    DAILY_POSTS_KEY,
-    daily.dateKey,
-    lockValue
-  );
-  if (claimed === 0) {
-    const winner = await redis.hGet(DAILY_POSTS_KEY, daily.dateKey);
+  const claimed = await redis.set(key, lockValue, {
+    nx: true,
+    expiration: new Date(Date.now() + CREATION_LOCK_MS),
+  });
+  if (!claimed) {
+    const winner = await redis.get(key);
     if (winner && !winner.startsWith('creating:')) {
       return { postId: winner, created: false };
     }
@@ -163,7 +161,8 @@ export async function createDailyPost(
 
     // Persist the external post ID before optional setup so retries never
     // create a duplicate post after Reddit has accepted the first one.
-    await redis.hSet(DAILY_POSTS_KEY, { [daily.dateKey]: post.id });
+    await redis.set(key, post.id);
+    await redis.expire(key, RETENTION_SECONDS);
     let scoreCommentId: string | null = null;
     try {
       const scoreThread = await reddit.submitComment({
@@ -186,9 +185,9 @@ export async function createDailyPost(
     await savePostMetadata(metadata);
     return { postId: post.id, created: true };
   } catch (error) {
-    const state = await redis.hGet(DAILY_POSTS_KEY, daily.dateKey);
+    const state = await redis.get(key);
     if (state === lockValue) {
-      await redis.hDel(DAILY_POSTS_KEY, [daily.dateKey]);
+      await redis.del(key);
     }
     throw error;
   }

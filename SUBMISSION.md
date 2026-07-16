@@ -58,7 +58,8 @@ Other accomplishments include:
 - Six distinct world-groove styles with 96 curated rhythm patterns.
 - A two-thumb control system that supports simultaneous hits.
 - Beginner-friendly beat wheels paired with real drum notation.
-- Original procedural percussion with no copyrighted recordings or songs.
+- Public-domain SM Drums samples plus original procedural accompaniment, with
+  no copyrighted songs.
 - Server-validated scoring and Redis-powered Reddit leaderboards.
 - Separate responsive layouts for portrait and landscape play.
 - A no-fail Practice mode with adjustable difficulty and tempo.

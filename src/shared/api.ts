@@ -102,6 +102,7 @@ export type StreakState = {
 
 export type BootstrapResponse = {
   postId: string;
+  subredditName: string;
   username: string | null;
   ranked: boolean;
   daily: DailyConfig;
@@ -145,5 +146,11 @@ export type ScoreCommentPreviewResponse = {
 
 export type SocialActionResponse = {
   success: boolean;
+  message: string;
+};
+
+export type DeletePlayerDataResponse = {
+  success: boolean;
+  removedScoreCount: number;
   message: string;
 };

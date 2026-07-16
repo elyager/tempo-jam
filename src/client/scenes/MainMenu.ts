@@ -1,4 +1,9 @@
 import { GameObjects, Scene } from 'phaser';
+import {
+  navigateTo,
+  showLoginPrompt,
+  showToast,
+} from '@devvit/web/client';
 import { GENRES, getDailyConfig } from '../../shared/rhythm';
 import { appState, createDemoSession, type SessionOptions } from '../state';
 import {
@@ -17,6 +22,8 @@ import {
 export class MainMenu extends Scene {
   private layout: GameObjects.Container | null = null;
   private loading = true;
+  private actionBusy = false;
+  private deleteConfirmation = false;
 
   constructor() {
     super('MainMenu');
@@ -41,6 +48,38 @@ export class MainMenu extends Scene {
   private startSession(options: SessionOptions): void {
     const nextScene = appState.settings.tutorialComplete ? 'Game' : 'Tutorial';
     this.scene.start(nextScene, options);
+  }
+
+  private contactSupport(): void {
+    navigateTo(
+      'https://www.reddit.com/message/compose?to=/r/tempo_jam&subject=TempoJam%20support'
+    );
+  }
+
+  private async handleDeleteMyData(): Promise<void> {
+    if (!appState.bootstrap?.username) {
+      showLoginPrompt();
+      return;
+    }
+    if (!this.deleteConfirmation) {
+      this.deleteConfirmation = true;
+      showToast('Tap CONFIRM DELETE DATA to permanently remove your player data.');
+      this.render();
+      return;
+    }
+
+    this.actionBusy = true;
+    this.render();
+    try {
+      const message = await appState.deleteMyData();
+      this.deleteConfirmation = false;
+      showToast(message);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Data deletion failed.');
+    } finally {
+      this.actionBusy = false;
+      this.render();
+    }
   }
 
   private render(): void {
@@ -247,10 +286,39 @@ export class MainMenu extends Scene {
         accent: COLORS.highlight,
       }
     );
+    const utilityY = height - (compact ? 43 : 47);
+    const support = this.add
+      .text(width * 0.3, utilityY, 'CONTACT SUPPORT', {
+        fontFamily: FONT_MONO,
+        fontSize: compact ? '8px' : '10px',
+        color: colorHex(COLORS.cyan),
+        resolution: TEXT_RESOLUTION,
+      })
+      .setOrigin(0.5)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerup', () => this.contactSupport());
+    const deleteData = this.add
+      .text(
+        width * 0.7,
+        utilityY,
+        this.deleteConfirmation ? 'CONFIRM DELETE DATA' : 'DELETE MY DATA',
+        {
+          fontFamily: FONT_MONO,
+          fontSize: compact ? '8px' : '10px',
+          color: colorHex(
+            this.deleteConfirmation ? COLORS.highlight : COLORS.muted
+          ),
+          resolution: TEXT_RESOLUTION,
+        }
+      )
+      .setOrigin(0.5)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerup', () => void this.handleDeleteMyData());
+    if (this.actionBusy) deleteData.disableInteractive().setAlpha(0.45);
     const footer = this.add
       .text(
         width / 2,
-        height - 25,
+        height - 18,
         appState.bootstrapError
           ? 'OFFLINE MODE // DAILY SCORES UNRANKED'
           : `${appState.bootstrap?.username ?? 'GUEST'} // ${appState.bootstrap?.ranked ? 'RANKED' : 'UNRANKED'}`,
@@ -279,6 +347,8 @@ export class MainMenu extends Scene {
       dailyButton,
       practiceButton,
       demoButton,
+      support,
+      deleteData,
       footer,
     ]);
   }

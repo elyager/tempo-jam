@@ -22,6 +22,14 @@ function createMemoryStore(): TempoStore {
       sorted.set(key, set);
       return isNew ? 1 : 0;
     },
+    zRem: async (key, members) => {
+      const set = sorted.get(key);
+      if (!set) return 0;
+      return members.reduce(
+        (removed, member) => removed + (set.delete(member) ? 1 : 0),
+        0
+      );
+    },
     zScore: async (key, member) => sorted.get(key)?.get(member),
     zRange: async (key, start, stop, reverse) => {
       const entries = [...(sorted.get(key)?.entries() ?? [])]
@@ -46,6 +54,14 @@ function createMemoryStore(): TempoStore {
       });
       hashes.set(key, hash);
       return added;
+    },
+    hDel: async (key, fields) => {
+      const hash = hashes.get(key);
+      if (!hash) return 0;
+      return fields.reduce(
+        (removed, field) => removed + (hash.delete(field) ? 1 : 0),
+        0
+      );
     },
     hMGet: async (key, fields) => {
       const hash = hashes.get(key);
