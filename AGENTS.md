@@ -46,6 +46,8 @@ You are writing a Devvit web application that will be executed on Reddit.com.
 
 ## Global Rules
 
+- Do not use computer-control, Chrome, or browser-automation tools.
+- Do not run tests; the user will perform all testing manually.
 - You may find code that references blocks or `@devvit/public-api` while building a feature. Do NOT use this code as this project is configured to use Devvit web only.
 - Whenever you add an endpoint for a new menu item action, ensure that you've added the corresponding mapping to `devvit.json` so that it is properly registered
 

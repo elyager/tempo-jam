@@ -1,19 +1,19 @@
 import { Hono } from 'hono';
 import type { OnAppInstallRequest, TriggerResponse } from '@devvit/web/shared';
 import { context } from '@devvit/web/server';
-import { createPost } from '../core/post';
+import { createDailyPost } from '../core/post';
 
 export const triggers = new Hono();
 
 triggers.post('/on-app-install', async (c) => {
   try {
-    const post = await createPost();
+    const post = await createDailyPost();
     const input = await c.req.json<OnAppInstallRequest>();
 
     return c.json<TriggerResponse>(
       {
         status: 'success',
-        message: `Post created in subreddit ${context.subredditName} with id ${post.id} (trigger: ${input.type})`,
+        message: `Daily post ${post.created ? 'created' : 'reused'} in subreddit ${context.subredditName} with id ${post.postId} (trigger: ${input.type})`,
       },
       200
     );

@@ -2,31 +2,49 @@
 <html lang="en">
   <head>
     <link rel="stylesheet" type="text/css" href="splash.css" />
+    <link rel="icon" href="/snoo.png" />
     <meta charset="UTF-8" />
     <meta
       name="viewport"
-      content="initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, width=device-width, height=device-height, user-scalable=0"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
     />
-    <title>devvit</title>
+    <title>TempoJam</title>
   </head>
   <body class="app">
-    <img class="snoo" src="/snoo.png" alt="Snoo" />
-    <div class="content">
-      <h1 class="title" id="title"></h1>
-      <p class="description">
-        Edit <span class="code">src/client/splash.ts</span> to get started.
-      </p>
-    </div>
-    <div>
-      <button class="start-button" id="start-button">Start</button>
-    </div>
-    <footer class="footer">
-      <div class="docs-link" tabindex="0" id="docs-link">Docs</div>
-      <span class="divider">|</span>
-      <div class="docs-link" tabindex="0" id="playtest-link">r/Devvit</div>
-      <span class="divider">|</span>
-      <div class="docs-link" tabindex="0" id="discord-link">Discord</div>
-    </footer>
+    <div class="ambient ambient-cyan" aria-hidden="true"></div>
+    <div class="ambient ambient-magenta" aria-hidden="true"></div>
+    <div class="corner corner-top" aria-hidden="true"></div>
+    <div class="corner corner-bottom" aria-hidden="true"></div>
+
+    <main class="poster">
+      <div class="eyebrow">DAILY RHYTHM // REDDIT</div>
+      <div class="logo" aria-label="TempoJam">
+        <span class="logo-tempo">TEMPO</span><span class="logo-jam">JAM</span>
+      </div>
+
+      <section class="daily-card" aria-labelledby="daily-title">
+        <div class="daily-copy">
+          <div class="section-label">TODAY'S GROOVE</div>
+          <h1 class="genre" id="daily-title">LOADING</h1>
+          <p class="metadata" id="daily-style">SYNCING DAILY RHYTHM</p>
+          <p class="description" id="player"></p>
+          <p class="social-proof" id="social-proof">SYNCING THE LEADERBOARD…</p>
+          <p class="countdown" id="countdown"></p>
+        </div>
+        <div class="pads" aria-hidden="true">
+          <div class="pad pad-low"><span>LOW</span></div>
+          <div class="pad pad-high"><span>HIGH</span></div>
+          <span class="sticker sticker-star">★</span>
+          <span class="sticker sticker-note">♫</span>
+        </div>
+      </section>
+
+      <button class="start-button" id="start-button">
+        <span>PLAY DAILY</span><span aria-hidden="true">▶</span>
+      </button>
+      <p class="mode-note">TWO DRUMS&nbsp; // &nbsp;ONE DAILY GROOVE</p>
+    </main>
+
     <script type="module" src="splash.ts" defer></script>
   </body>
 </html>
