@@ -34,11 +34,11 @@ Explore six world percussion grooves: **Reggae**, **Salsa**, **Samba**, **Cumbia
 
 ## Screenshots
 
-| Daily Challenge & Main Menu | 60fps Dual-Lane Gameplay |
+| Reddit Inline Splash | Daily Challenge & Main Menu |
 | :---: | :---: |
-| ![TempoJam Main Menu](docs/media/screenshot-menu.png) | ![TempoJam Gameplay](docs/media/screenshot-gameplay.png) |
-| **Practice Studio (6 Grooves × 4 Tiers)** | **Results, Grade Reveal & Leaderboard** |
-| ![TempoJam Practice Studio](docs/media/screenshot-practice.png) | ![TempoJam Results](docs/media/screenshot-results.png) |
+| ![TempoJam Inline Splash](docs/media/screenshot-splash.png) | ![TempoJam Main Menu](docs/media/screenshot-menu.png) |
+| **Practice Studio (6 Grooves × 4 Tiers)** | **60fps Dual-Lane Gameplay** |
+| ![TempoJam Practice Studio](docs/media/screenshot-practice.png) | ![TempoJam Gameplay](docs/media/screenshot-gameplay.png) |
 
 ---
 
