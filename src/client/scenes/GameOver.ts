@@ -5,6 +5,7 @@ import {
   GENRES,
   getDemoChallenge,
 } from '../../shared/rhythm';
+import { RhythmAudio } from '../audio/RhythmAudio';
 import { appState, createDemoSession } from '../state';
 import {
   COLORS,
@@ -17,14 +18,19 @@ import {
   createSectionLabel,
   createStageBackground,
   drawChamferedRect,
+  formatUtcCountdown,
+  gradeColor,
+  gradeForAccuracy,
   prefersReducedMotion,
 } from '../theme';
 
 export class GameOver extends Scene {
   private layout: GameObjects.Container | null = null;
+  private audio: RhythmAudio | null = null;
   private sharePreview: string | null = null;
   private scoreShared = false;
   private actionBusy = false;
+  private hasPlayedReveal = false;
 
   constructor() {
     super('GameOver');
@@ -32,34 +38,45 @@ export class GameOver extends Scene {
 
   create(): void {
     this.game.loop.setFPSLimit(30);
+    this.audio = new RhythmAudio(this, appState.settings.soundEnabled);
     this.sharePreview = null;
     this.scoreShared = false;
     this.actionBusy = false;
+    this.hasPlayedReveal = false;
+    this.createSparkTexture();
     this.render();
     this.scale.on('resize', this.render, this);
     this.events.once('shutdown', () => {
       this.scale.off('resize', this.render, this);
+      this.audio?.cancelScheduled();
     });
   }
 
-  private gradeForAccuracy(accuracy: number): string {
-    if (accuracy >= 95) return 'S';
-    if (accuracy >= 85) return 'A';
-    if (accuracy >= 70) return 'B';
-    if (accuracy >= 55) return 'C';
-    return 'D';
+  private createSparkTexture(): void {
+    if (this.textures.exists('tempo-spark')) return;
+    const graphics = this.make.graphics({ x: 0, y: 0 });
+    graphics.fillStyle(COLORS.white, 1);
+    graphics.fillCircle(5, 5, 5);
+    graphics.generateTexture('tempo-spark', 10, 10);
+    graphics.destroy();
   }
 
   private render(): void {
     this.layout?.destroy(true);
     const { width, height } = this.scale;
-    const compact = width < 720 || height < 650;
+    const compact = width < 700 || height < 660;
     const results = appState.results;
     const result = results?.result;
     const isDemo = results?.mode === 'demo';
     const demoIndex = results?.demoIndex ?? 0;
     const demoChallenge = getDemoChallenge(demoIndex);
     const accent = results ? GENRES[results.genre].accentColor : COLORS.magenta;
+    const gradeRank = gradeForAccuracy(
+      result?.accuracy ?? 0,
+      results?.perfectPhrases ?? 0
+    );
+    const rankColor = gradeColor(gradeRank);
+
     this.cameras.resize(width, height);
     this.layout = this.add.container(0, 0);
     this.layout.add(createStageBackground(this, width, height, accent));
@@ -67,23 +84,24 @@ export class GameOver extends Scene {
     const eyebrow = this.add
       .text(
         width / 2,
-        compact ? 34 : 48,
+        compact ? 26 : 36,
         isDemo
-          ? `DEMO TOUR ${demoIndex + 1}/${DEMO_CHALLENGES.length} // ${demoChallenge.name.toUpperCase()}`
-          : `${results?.mode === 'practice' ? 'PRACTICE' : 'DAILY RHYTHM'} // COMPLETE`,
+          ? `WORLD TOUR ${demoIndex + 1}/${DEMO_CHALLENGES.length} // ${demoChallenge.name.toUpperCase()}`
+          : `${results?.mode === 'practice' ? 'PRACTICE STUDIO' : 'DAILY JAM'} // ${results ? GENRES[results.genre].name.toUpperCase() : 'COMPLETE'}`,
         {
           fontFamily: FONT_MONO,
           fontSize: compact ? '9px' : '11px',
           color: colorHex(accent),
-          letterSpacing: 2,
+          letterSpacing: 1.8,
           resolution: TEXT_RESOLUTION,
         }
       )
       .setOrigin(0.5);
+
     const title = this.add
-      .text(width / 2, compact ? 78 : 106, 'RESULTS', {
+      .text(width / 2, compact ? 64 : 84, 'RESULTS', {
         fontFamily: FONT_DISPLAY,
-        fontSize: compact ? '54px' : '74px',
+        fontSize: compact ? '48px' : '66px',
         fontStyle: '600',
         color: colorHex(COLORS.text),
         letterSpacing: 3,
@@ -91,9 +109,11 @@ export class GameOver extends Scene {
       })
       .setOrigin(0.5);
 
-    const panelWidth = Math.min(width - 34, compact ? 540 : 660);
-    const panelHeight = compact ? Math.min(310, height * 0.5) : 360;
-    const panelY = compact ? height * 0.46 : height * 0.49;
+    // Main results card
+    const panelWidth = Math.min(width - 28, compact ? 580 : 720);
+    const panelHeight = compact ? Math.min(324, height * 0.51) : 374;
+    const panelY = compact ? height * 0.44 : height * 0.46;
+    const panelTop = panelY - panelHeight / 2;
     const panel = this.add.graphics().setPosition(width / 2, panelY);
     drawChamferedRect(
       panel,
@@ -102,49 +122,76 @@ export class GameOver extends Scene {
       COLORS.surface,
       accent,
       0.96,
-      18
+      18,
+      1.8,
+      0.86
     );
+    panel.fillStyle(rankColor, 1);
+    panel.fillRect(-panelWidth / 2 + 18, -panelHeight / 2, panelWidth * 0.36, 3.5);
 
-    const grade = this.add
-      .text(
-        width / 2 - panelWidth * 0.29,
-        panelY - 15,
-        this.gradeForAccuracy(result?.accuracy ?? 0),
-        {
-          fontFamily: FONT_DISPLAY,
-          fontSize: compact ? '110px' : '148px',
-          fontStyle: '600',
-          color: colorHex(COLORS.highlight),
-          resolution: TEXT_RESOLUTION,
-        }
-      )
+    // Left column: Grade Emblem
+    const gradeX = width / 2 - panelWidth * 0.29;
+    const gradeY = panelY - (compact ? 18 : 22);
+    const gradeRing = this.add
+      .circle(gradeX, gradeY, compact ? 54 : 70, rankColor, 0.1)
+      .setStrokeStyle(3, rankColor, 0.85);
+    const gradeText = this.add
+      .text(gradeX, gradeY + 4, gradeRank, {
+        fontFamily: FONT_DISPLAY,
+        fontSize: compact ? '86px' : '118px',
+        fontStyle: '600',
+        color: colorHex(rankColor),
+        resolution: TEXT_RESOLUTION,
+      })
       .setOrigin(0.5);
+
     const gradeLabel = this.add
-      .text(grade.x, panelY + panelHeight * 0.3, 'GROOVE RANK', {
+      .text(gradeX, gradeY + (compact ? 70 : 90), 'GROOVE GRADE', {
         fontFamily: FONT_MONO,
-        fontSize: compact ? '9px' : '11px',
+        fontSize: compact ? '8px' : '10px',
         color: colorHex(COLORS.muted),
         letterSpacing: 1.4,
         resolution: TEXT_RESOLUTION,
       })
       .setOrigin(0.5);
 
-    const statsLeft = width / 2 - panelWidth * 0.02;
+    if (results?.isNewPersonalBest) {
+      const pbBadge = this.add
+        .text(gradeX, gradeY + (compact ? 90 : 112), '★ NEW PERSONAL BEST', {
+          fontFamily: FONT_MONO,
+          fontSize: compact ? '8px' : '10px',
+          color: colorHex(COLORS.highlight),
+          letterSpacing: 1,
+          resolution: TEXT_RESOLUTION,
+        })
+        .setOrigin(0.5);
+      this.layout.add(pbBadge);
+    }
+
+    // Right column: Score + Breakdown + Competition
+    const statsLeft = width / 2 - panelWidth * 0.04;
     const section = createSectionLabel(
       this,
       statsLeft,
-      panelY - panelHeight * 0.34,
+      panelTop + 26,
       'SESSION SCORE',
       accent
     );
-    const score = this.add
+
+    const finalScore = result?.score ?? 0;
+    const scoreText = this.add
       .text(
         statsLeft,
-        panelY - panelHeight * 0.18,
-        (result?.score ?? 0).toString().padStart(6, '0'),
+        panelTop + (compact ? 64 : 72),
+        (this.hasPlayedReveal || prefersReducedMotion()
+          ? finalScore
+          : 0
+        )
+          .toString()
+          .padStart(6, '0'),
         {
           fontFamily: FONT_DISPLAY,
-          fontSize: compact ? '42px' : '56px',
+          fontSize: compact ? '44px' : '58px',
           fontStyle: '600',
           color: colorHex(COLORS.text),
           letterSpacing: 2,
@@ -152,20 +199,37 @@ export class GameOver extends Scene {
         }
       )
       .setOrigin(0, 0.5);
+
+    // Hit breakdown chips line
+    const breakdown = this.add
+      .text(
+        statsLeft,
+        panelTop + (compact ? 102 : 114),
+        `PERFECT ${result?.perfect ?? 0}   •   GOOD ${result?.good ?? 0}   •   MISS ${result?.miss ?? 0}`,
+        {
+          fontFamily: FONT_MONO,
+          fontSize: compact ? '8px' : '10px',
+          color: colorHex(COLORS.success),
+          resolution: TEXT_RESOLUTION,
+        }
+      )
+      .setOrigin(0, 0.5);
+
     const rank = results?.submission?.playerRank ?? appState.bootstrap?.playerRank;
     const percentile =
       results?.submission?.percentile ?? appState.bootstrap?.percentile;
     const streak = results?.submission?.streak ?? appState.bootstrap?.streak;
+
     const stats = this.add
       .text(
         statsLeft,
-        panelY + panelHeight * 0.07,
-        `ACCURACY      ${result?.accuracy ?? 0}%\nMAX COMBO      ${result?.maxCombo ?? 0}\nDAILY RANK     ${rank ? `#${rank}` : '—'}${percentile === null || percentile === undefined ? '' : ` // TOP ${percentile}%`}\nSTREAK         ${streak?.current ?? 0} DAYS`,
+        panelTop + (compact ? 156 : 178),
+        `ACCURACY    ${result?.accuracy ?? 0}%   •   PHRASES ${result?.phrasesCleared ?? 0}\nMAX COMBO   ${result?.maxCombo ?? 0}×   •   STREAK ${streak?.current ?? 0}D\nDAILY RANK  ${rank ? `#${rank}` : '—'}${percentile === null || percentile === undefined ? '' : ` (TOP ${percentile}%)`}`,
         {
           fontFamily: FONT_MONO,
           fontSize: compact ? '9px' : '11px',
           color: colorHex(COLORS.text),
-          lineSpacing: compact ? 9 : 12,
+          lineSpacing: compact ? 7 : 10,
           resolution: TEXT_RESOLUTION,
         }
       )
@@ -176,10 +240,11 @@ export class GameOver extends Scene {
       results?.submission?.nearbyLeaderboard ??
       appState.bootstrap?.nearbyLeaderboard ??
       [];
+
     const nearby = this.add
       .text(
         statsLeft,
-        panelY + panelHeight * 0.27,
+        panelTop + (compact ? 216 : 246),
         nearbyEntries.length > 0
           ? `NEARBY // ${nearbyEntries
               .slice(0, 3)
@@ -189,65 +254,74 @@ export class GameOver extends Scene {
                   : `#${entry.rank} u/${entry.username}`
               )
               .join('  •  ')}`
-          : '',
+          : `NEXT DAILY JAM IN ${formatUtcCountdown()} UTC`,
         {
           fontFamily: FONT_MONO,
-          fontSize: compact ? '7px' : '9px',
+          fontSize: compact ? '8px' : '9px',
           color: colorHex(COLORS.cyan),
-          wordWrap: { width: panelWidth * 0.53 },
+          wordWrap: { width: panelWidth * 0.52 },
           resolution: TEXT_RESOLUTION,
         }
       )
       .setOrigin(0, 0.5);
+
+    const goalBanner =
+      results && results.newlyCompletedGoals.length > 0
+        ? `✓ GOAL COMPLETE: ${results.newlyCompletedGoals.join(' • ')}`
+        : null;
+
     const statusText = this.sharePreview
-      ? `COMMENT PREVIEW // THIS WILL POST AS u/${appState.bootstrap?.username ?? 'you'}: ${this.sharePreview}`
+      ? `PREVIEW (POSTS AS u/${appState.bootstrap?.username ?? 'you'}): ${this.sharePreview}`
       : this.scoreShared
         ? 'SCORE COMMENT POSTED // SHARING REMAINS OPTIONAL'
         : results?.submissionError
           ? results.submissionError
-          : results?.submission?.accepted
-            ? `ENTERED AT #${results.submission.enteredAtRank ?? '—'}${rival ? ` // ${rival.gap.toLocaleString()} TO PASS u/${rival.username}` : ' // YOU SET THE PACE'}`
-            : results?.submission?.alreadyRanked ||
-                (results?.mode === 'daily' && appState.startRun?.hasRanked)
-              ? 'RANK LOCKED // THIS REPLAY WAS PRACTICE'
-          : isDemo
-            ? `${GENRES[demoChallenge.genre].name.toUpperCase()} // TIER ${demoChallenge.tier} // UNRANKED`
-            : results?.mode === 'practice'
-              ? 'NO-FAIL PRACTICE COMPLETE'
-              : 'SCORE SAVED LOCALLY';
+          : goalBanner
+            ? goalBanner
+            : results?.submission?.accepted
+              ? `RANKED #${results.submission.enteredAtRank ?? '—'}${rival ? ` // ${rival.gap.toLocaleString()} PTS TO PASS u/${rival.username}` : ' // YOU SET THE PACE!'}`
+              : results?.submission?.alreadyRanked ||
+                  (results?.mode === 'daily' && appState.startRun?.hasRanked)
+                ? 'DAILY RANK LOCKED // REPLAYS BUILD MASTERY'
+                : isDemo
+                  ? `${GENRES[demoChallenge.genre].name.toUpperCase()} // TIER ${demoChallenge.tier} // UNRANKED`
+                  : 'NO-FAIL PRACTICE COMPLETE';
+
     const status = this.add
-      .text(statsLeft, panelY + panelHeight * 0.37, statusText.toUpperCase(), {
+      .text(statsLeft, panelTop + panelHeight - (compact ? 30 : 34), statusText.toUpperCase(), {
         fontFamily: FONT_UI,
-        fontSize: compact ? '10px' : '12px',
+        fontSize: compact ? '10px' : '11px',
         fontStyle: '600',
         color: colorHex(
-          results?.submissionError ? COLORS.danger : COLORS.highlight
+          results?.submissionError
+            ? COLORS.danger
+            : goalBanner
+              ? COLORS.success
+              : COLORS.highlight
         ),
-        wordWrap: { width: panelWidth * 0.53 },
+        wordWrap: { width: panelWidth * 0.52 },
         resolution: TEXT_RESOLUTION,
       })
       .setOrigin(0, 0.5);
-
-    const buttonY = Math.min(height - 126, panelY + panelHeight / 2 + 42);
-    const buttonWidth = Math.min(210, (width - 52) / 2);
-    const primaryLabel = appState.canRetryDailySubmission()
-      ? 'Retry Submit'
-      : results?.mode === 'daily' && appState.bootstrap?.hasRanked
-        ? 'Practice Today'
-        : 'Play Again';
 
     this.layout.add([
       eyebrow,
       title,
       panel,
-      grade,
+      gradeRing,
+      gradeText,
       gradeLabel,
       section,
-      score,
+      scoreText,
+      breakdown,
       stats,
       nearby,
       status,
     ]);
+
+    // Buttons
+    const buttonY = Math.min(height - 108, panelY + panelHeight / 2 + 40);
+    const buttonWidth = Math.min(230, (width - 48) / 2);
 
     if (isDemo) {
       this.addDemoControls(
@@ -259,30 +333,46 @@ export class GameOver extends Scene {
         demoIndex
       );
     } else {
+      const primaryLabel = appState.canRetryDailySubmission()
+        ? 'Retry Submit'
+        : results?.mode === 'daily' && appState.bootstrap?.hasRanked
+          ? 'Replay Daily'
+          : 'Play Again';
+
       const primary = createArcadeButton(
         this,
-        width / 2 - buttonWidth * 0.54,
+        width / 2 - buttonWidth * 0.53,
         buttonY,
         primaryLabel,
         () => {
+          this.audio?.playUiClick(740);
           if (appState.canRetryDailySubmission()) {
             void this.retrySubmission();
             return;
           }
           this.scene.start('Game', appState.currentSession ?? undefined);
         },
-        { width: buttonWidth, height: compact ? 44 : 50, fontSize: 13 }
-      );
-      const menu = createArcadeButton(
-        this,
-        width / 2 + buttonWidth * 0.54,
-        buttonY,
-        'Main Menu',
-        () => this.scene.start('MainMenu'),
         {
           width: buttonWidth,
-          height: compact ? 44 : 50,
-          fontSize: 13,
+          height: compact ? 46 : 50,
+          fontSize: compact ? 13 : 14,
+          accent: COLORS.cyan,
+        }
+      );
+
+      const menu = createArcadeButton(
+        this,
+        width / 2 + buttonWidth * 0.53,
+        buttonY,
+        'Main Menu',
+        () => {
+          this.audio?.playUiClick(560);
+          this.scene.start('MainMenu');
+        },
+        {
+          width: buttonWidth,
+          height: compact ? 46 : 50,
+          fontSize: compact ? 13 : 14,
           accent: COLORS.magenta,
           secondary: true,
         }
@@ -291,10 +381,17 @@ export class GameOver extends Scene {
       this.layout.add([primary, menu]);
 
       if (results?.mode === 'daily') {
-        const socialY = buttonY + (compact ? 48 : 56);
+        const socialY = Math.min(height - 34, buttonY + (compact ? 50 : 56));
+        const commentDisabled =
+          this.actionBusy ||
+          this.scoreShared ||
+          (!appState.bootstrap?.hasRanked &&
+            Boolean(appState.bootstrap?.username));
+        const joinDisabled = this.actionBusy || Boolean(appState.bootstrap?.joined);
+
         const comment = createArcadeButton(
           this,
-          width / 2 - buttonWidth * 0.54,
+          width / 2 - buttonWidth * 0.53,
           socialY,
           this.sharePreview
             ? `Post as u/${appState.bootstrap?.username ?? 'you'}`
@@ -302,15 +399,17 @@ export class GameOver extends Scene {
           () => void this.handleScoreComment(),
           {
             width: buttonWidth,
-            height: compact ? 40 : 44,
+            height: compact ? 44 : 44,
             fontSize: compact ? 10 : 12,
             accent: COLORS.highlight,
             secondary: !this.sharePreview,
+            disabled: commentDisabled,
           }
         );
+
         const join = createArcadeButton(
           this,
-          width / 2 + buttonWidth * 0.54,
+          width / 2 + buttonWidth * 0.53,
           socialY,
           appState.bootstrap?.joined
             ? 'Community Joined ✓'
@@ -318,35 +417,71 @@ export class GameOver extends Scene {
           () => void this.handleJoin(),
           {
             width: buttonWidth,
-            height: compact ? 40 : 44,
+            height: compact ? 44 : 44,
             fontSize: compact ? 10 : 12,
             accent: COLORS.cyan,
             secondary: true,
+            disabled: joinDisabled,
           }
         );
-        if (
-          this.actionBusy ||
-          this.scoreShared ||
-          (!appState.bootstrap?.hasRanked &&
-            Boolean(appState.bootstrap?.username))
-        ) {
-          comment.disableInteractive().setAlpha(0.45);
-        }
-        if (this.actionBusy || appState.bootstrap?.joined) {
-          join.disableInteractive().setAlpha(0.45);
-        }
+
         this.layout.add([comment, join]);
       }
     }
 
-    if (!prefersReducedMotion()) {
-      this.tweens.add({
-        targets: grade,
-        scale: { from: 1.16, to: 1 },
-        alpha: { from: 0, to: 1 },
-        duration: 560,
-        ease: 'Back.Out',
-      });
+    // One-time reveal animation + celebration
+    if (!this.hasPlayedReveal) {
+      this.hasPlayedReveal = true;
+      this.audio?.playResultFanfare(gradeRank);
+
+      if (!prefersReducedMotion()) {
+        this.tweens.add({
+          targets: [gradeText, gradeRing],
+          scale: { from: 1.35, to: 1 },
+          alpha: { from: 0, to: 1 },
+          duration: 520,
+          ease: 'Back.Out',
+        });
+
+        // Score roll-up animation
+        if (finalScore > 0) {
+          const counter = { value: 0 };
+          this.tweens.add({
+            targets: counter,
+            value: finalScore,
+            duration: 600,
+            ease: 'Cubic.Out',
+            onUpdate: () => {
+              if (scoreText.active) {
+                scoreText.setText(
+                  Math.round(counter.value).toString().padStart(6, '0')
+                );
+              }
+            },
+          });
+        }
+
+        // Celebratory burst for A / S / S+ or Personal Best
+        if (
+          gradeRank === 'S+' ||
+          gradeRank === 'S' ||
+          gradeRank === 'A' ||
+          results?.isNewPersonalBest
+        ) {
+          const burst = this.add.particles(gradeX, gradeY, 'tempo-spark', {
+            frequency: -1,
+            lifespan: { min: 450, max: 900 },
+            speed: { min: 90, max: 240 },
+            angle: { min: 0, max: 360 },
+            gravityY: 180,
+            scale: { start: 1.3, end: 0 },
+            tint: [COLORS.cyan, COLORS.magenta, COLORS.highlight, COLORS.success],
+            maxParticles: 48,
+          });
+          burst.explode(34, 0, 0);
+          this.layout.add(burst);
+        }
+      }
     }
   }
 
@@ -361,9 +496,9 @@ export class GameOver extends Scene {
     if (!this.layout) return;
     const previous = createArcadeButton(
       this,
-      width / 2 - buttonWidth * 0.54,
+      width / 2 - buttonWidth * 0.53,
       buttonY,
-      'Previous',
+      '← Previous',
       () => {
         if (demoIndex > 0) {
           this.scene.start('Game', createDemoSession(demoIndex - 1));
@@ -371,42 +506,42 @@ export class GameOver extends Scene {
       },
       {
         width: buttonWidth,
-        height: compact ? 42 : 46,
+        height: compact ? 44 : 46,
         fontSize: 12,
         accent: COLORS.cyan,
         secondary: true,
+        disabled: demoIndex === 0,
       }
     );
-    if (demoIndex === 0) {
-      previous.disableInteractive().setAlpha(0.38);
-    }
+
     const isLast = demoIndex >= DEMO_CHALLENGES.length - 1;
     const next = createArcadeButton(
       this,
-      width / 2 + buttonWidth * 0.54,
+      width / 2 + buttonWidth * 0.53,
       buttonY,
-      isLast ? 'Finish Tour' : 'Next Challenge',
+      isLast ? 'Finish Tour' : 'Next Groove →',
       () => {
         if (isLast) this.scene.start('MainMenu');
         else this.scene.start('Game', createDemoSession(demoIndex + 1));
       },
       {
         width: buttonWidth,
-        height: compact ? 42 : 46,
+        height: compact ? 44 : 46,
         fontSize: 12,
         accent: COLORS.highlight,
       }
     );
-    const secondRowY = Math.min(height - 28, buttonY + (compact ? 48 : 54));
+
+    const secondRowY = Math.min(height - 30, buttonY + (compact ? 48 : 54));
     const replay = createArcadeButton(
       this,
-      width / 2 - buttonWidth * 0.54,
+      width / 2 - buttonWidth * 0.53,
       secondRowY,
       'Replay',
       () => this.scene.start('Game', createDemoSession(demoIndex)),
       {
         width: buttonWidth,
-        height: compact ? 38 : 42,
+        height: 44,
         fontSize: 11,
         accent: COLORS.magenta,
         secondary: true,
@@ -414,15 +549,15 @@ export class GameOver extends Scene {
     );
     const exit = createArcadeButton(
       this,
-      width / 2 + buttonWidth * 0.54,
+      width / 2 + buttonWidth * 0.53,
       secondRowY,
-      'Exit Tour',
+      'Main Menu',
       () => this.scene.start('MainMenu'),
       {
         width: buttonWidth,
-        height: compact ? 38 : 42,
+        height: 44,
         fontSize: 11,
-        accent: COLORS.magenta,
+        accent: COLORS.muted,
         secondary: true,
       }
     );

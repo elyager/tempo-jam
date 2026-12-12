@@ -11,13 +11,17 @@
     <title>TempoJam</title>
   </head>
   <body class="app">
-    <div class="ambient ambient-cyan" aria-hidden="true"></div>
+    <div class="ambient ambient-genre" aria-hidden="true"></div>
     <div class="ambient ambient-magenta" aria-hidden="true"></div>
     <div class="corner corner-top" aria-hidden="true"></div>
     <div class="corner corner-bottom" aria-hidden="true"></div>
 
     <main class="poster">
-      <div class="eyebrow">DAILY RHYTHM // TWO THUMBS</div>
+      <div class="top-bar">
+        <span class="eyebrow">DAILY RHYTHM // TWO THUMBS</span>
+        <span class="streak-pill" id="streak-pill" hidden></span>
+      </div>
+
       <div class="logo" aria-label="TempoJam">
         <span class="logo-tempo">TEMPO</span><span class="logo-jam">JAM</span>
       </div>
@@ -28,21 +32,37 @@
           <h1 class="genre" id="daily-title">LOADING</h1>
           <p class="metadata" id="daily-style">SYNCING DAILY RHYTHM</p>
           <p class="description" id="player"></p>
+
+          <div class="beat-strip" aria-hidden="true">
+            <span class="beat-dot beat-1"></span>
+            <span class="beat-dot beat-2"></span>
+            <span class="beat-dot beat-3"></span>
+            <span class="beat-dot beat-4"></span>
+          </div>
+
           <p class="social-proof" id="social-proof">SYNCING THE LEADERBOARD…</p>
           <p class="countdown" id="countdown"></p>
         </div>
+
         <div class="pads" aria-hidden="true">
-          <div class="pad pad-low"><span>LOW</span></div>
-          <div class="pad pad-high"><span>HIGH</span></div>
+          <div class="pad pad-low">
+            <span class="pad-ring"></span>
+            <span class="pad-label">LOW</span>
+          </div>
+          <div class="pad pad-high">
+            <span class="pad-ring"></span>
+            <span class="pad-label">HIGH</span>
+          </div>
           <span class="sticker sticker-star">★</span>
           <span class="sticker sticker-note">♫</span>
         </div>
       </section>
 
       <button class="start-button" id="start-button">
-        <span>PLAY DAILY</span><span aria-hidden="true">▶</span>
+        <span id="start-label">PLAY DAILY</span>
+        <span class="start-arrow" aria-hidden="true">▶</span>
       </button>
-      <p class="mode-note">TWO DRUMS&nbsp; // &nbsp;ONE DAILY GROOVE</p>
+      <p class="mode-note">LISTEN FIRST&nbsp; // &nbsp;PLAY IT BACK&nbsp; // &nbsp;LOCK THE GROOVE</p>
     </main>
 
     <script type="module" src="splash.ts" defer></script>

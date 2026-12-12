@@ -7,29 +7,43 @@ import '@fontsource/space-grotesk/latin-600.css';
 import '@fontsource/ibm-plex-mono/latin-500.css';
 
 const startButton = document.querySelector<HTMLButtonElement>('#start-button');
+const startLabel = document.querySelector<HTMLSpanElement>('#start-label');
 const dailyTitle = document.querySelector<HTMLHeadingElement>('#daily-title');
 const dailyStyle = document.querySelector<HTMLParagraphElement>('#daily-style');
 const player = document.querySelector<HTMLParagraphElement>('#player');
 const socialProof =
   document.querySelector<HTMLParagraphElement>('#social-proof');
 const countdown = document.querySelector<HTMLParagraphElement>('#countdown');
+const streakPill = document.querySelector<HTMLSpanElement>('#streak-pill');
 
 if (
   !startButton ||
+  !startLabel ||
   !dailyTitle ||
   !dailyStyle ||
   !player ||
   !socialProof ||
-  !countdown
+  !countdown ||
+  !streakPill
 ) {
   throw new Error('TempoJam splash markup is incomplete.');
 }
 
+const dailyTitleElement = dailyTitle;
+const dailyStyleElement = dailyStyle;
 const socialProofElement = socialProof;
 const countdownElement = countdown;
+const startLabelElement = startLabel;
+const streakPillElement = streakPill;
+
+function applyGenreTheme(accentColor: number): void {
+  const hex = `#${accentColor.toString(16).padStart(6, '0')}`;
+  document.documentElement.style.setProperty('--genre-accent', hex);
+}
 
 const daily = getDailyConfig();
 const genre = GENRES[daily.genre];
+applyGenreTheme(genre.accentColor);
 dailyTitle.textContent = genre.name.toUpperCase();
 dailyStyle.textContent = `${genre.origin.toUpperCase()}  •  ${genre.baseBpm} BPM`;
 player.textContent = context?.username
@@ -50,16 +64,34 @@ function updateCountdown(): void {
   );
   const hours = Math.floor(remainingSeconds / 3600);
   const minutes = Math.floor((remainingSeconds % 3600) / 60);
-  countdownElement.textContent = `NEXT JAM IN ${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')} UTC`;
+  countdownElement.textContent = `NEXT JAM IN ${hours.toString().padStart(2, '0')}H ${minutes.toString().padStart(2, '0')}M UTC`;
 }
 
 async function loadSocialProof(): Promise<void> {
   try {
     const bootstrap = await trpc.game.bootstrap.query();
+    const serverGenre = GENRES[bootstrap.daily.genre];
+    applyGenreTheme(serverGenre.accentColor);
+    dailyTitleElement.textContent = serverGenre.name.toUpperCase();
+    dailyStyleElement.textContent = `${serverGenre.origin.toUpperCase()}  •  ${serverGenre.baseBpm} BPM`;
+
+    if (bootstrap.streak.current > 0) {
+      streakPillElement.hidden = false;
+      streakPillElement.textContent = `🔥 ${bootstrap.streak.current}-DAY STREAK`;
+    }
+
+    if (bootstrap.hasRanked) {
+      startLabelElement.textContent = 'PRACTICE & EXPLORE';
+    }
+
     const leader = bootstrap.leaderboard[0];
-    socialProofElement.textContent = leader
-      ? `${bootstrap.participantCount} PLAYERS  •  #1 u/${leader.username} ${leader.score.toLocaleString()}`
-      : 'BE THE FIRST PLAYER ON TODAY’S BOARD';
+    if (bootstrap.hasRanked && bootstrap.playerRank !== null) {
+      socialProofElement.textContent = `YOUR RANK #${bootstrap.playerRank} OF ${bootstrap.participantCount}  •  BEST ${bootstrap.playerBest.toLocaleString()}`;
+    } else if (leader) {
+      socialProofElement.textContent = `${bootstrap.participantCount} PLAYERS  •  #1 u/${leader.username} (${leader.score.toLocaleString()})`;
+    } else {
+      socialProofElement.textContent = 'BE THE FIRST PLAYER ON TODAY’S BOARD';
+    }
   } catch {
     socialProofElement.textContent = 'DAILY RANKINGS LOAD IN THE GAME';
   }

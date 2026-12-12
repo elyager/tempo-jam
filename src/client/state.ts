@@ -19,6 +19,7 @@ import {
   recordNextDayReturn,
   recordSocialInteraction,
 } from './telemetry';
+import { gradeForAccuracy, type GradeRank } from './theme';
 
 export type GameMode = 'daily' | 'practice' | 'demo';
 
@@ -30,6 +31,19 @@ export type SessionOptions = {
   demoIndex?: number;
 };
 
+export type GenreBestRecord = {
+  score: number;
+  accuracy: number;
+  grade: GradeRank;
+};
+
+export type DailyGoalStatus = {
+  id: string;
+  label: string;
+  done: boolean;
+  progressText: string;
+};
+
 export type ResultsState = {
   mode: GameMode;
   genre: GenreId;
@@ -37,6 +51,9 @@ export type ResultsState = {
   submission: SubmitRunResponse | null;
   submissionError: string | null;
   demoIndex?: number;
+  perfectPhrases: number;
+  isNewPersonalBest: boolean;
+  newlyCompletedGoals: string[];
 };
 
 type LocalSettings = {
@@ -45,15 +62,28 @@ type LocalSettings = {
   practiceGenre: GenreId;
   practiceTier: DifficultyTier;
   practiceTempo: number;
+  audioOffsetMs: number;
+};
+
+type LocalProgress = {
+  genreBests: Partial<Record<GenreId, GenreBestRecord>>;
+  totalPhrases: number;
+  bestCombo: number;
+  dailyGoalsDateKey: string;
+  dailyPhrasePerfects: number;
+  dailyMaxCombo: number;
+  dailyGenresPlayed: GenreId[];
 };
 
 type PendingDailySubmission = {
   logs: PhraseLog[];
   result: RunResult;
   genre: GenreId;
+  perfectPhrases: number;
 };
 
 const SETTINGS_KEY = 'tempojam:settings:v1';
+const PROGRESS_KEY = 'tempojam:progress:v1';
 const LAST_DAILY_VISIT_KEY = 'tempojam:last-daily-visit:v1';
 
 function defaultSettings(): LocalSettings {
@@ -63,7 +93,42 @@ function defaultSettings(): LocalSettings {
     practiceGenre: 'reggae',
     practiceTier: 1,
     practiceTempo: 1,
+    audioOffsetMs: 0,
   };
+}
+
+function defaultProgress(dateKey: string): LocalProgress {
+  return {
+    genreBests: {},
+    totalPhrases: 0,
+    bestCombo: 0,
+    dailyGoalsDateKey: dateKey,
+    dailyPhrasePerfects: 0,
+    dailyMaxCombo: 0,
+    dailyGenresPlayed: [],
+  };
+}
+
+function toDifficultyTier(value: number): DifficultyTier {
+  if (value <= 1) return 1;
+  if (value === 2) return 2;
+  if (value === 3) return 3;
+  return 4;
+}
+
+function isGradeRank(value: unknown): value is GradeRank {
+  return (
+    value === 'S+' ||
+    value === 'S' ||
+    value === 'A' ||
+    value === 'B' ||
+    value === 'C' ||
+    value === 'D'
+  );
+}
+
+function clampAudioOffset(value: number): number {
+  return Math.max(-100, Math.min(100, Math.round(value / 10) * 10));
 }
 
 function loadSettings(): LocalSettings {
@@ -96,17 +161,91 @@ function loadSettings(): LocalSettings {
         value.practiceTempo <= 1.2
           ? value.practiceTempo
           : defaults.practiceTempo,
+      audioOffsetMs:
+        'audioOffsetMs' in value && typeof value.audioOffsetMs === 'number'
+          ? clampAudioOffset(value.audioOffsetMs)
+          : defaults.audioOffsetMs,
     };
   } catch {
     return defaults;
   }
 }
 
-function toDifficultyTier(value: number): DifficultyTier {
-  if (value <= 1) return 1;
-  if (value === 2) return 2;
-  if (value === 3) return 3;
-  return 4;
+function loadProgress(): LocalProgress {
+  const todayKey = getDailyConfig().dateKey;
+  const defaults = defaultProgress(todayKey);
+  try {
+    const stored = localStorage.getItem(PROGRESS_KEY);
+    if (!stored) return defaults;
+    const value: unknown = JSON.parse(stored);
+    if (!value || typeof value !== 'object') return defaults;
+
+    const genreBests: Partial<Record<GenreId, GenreBestRecord>> = {};
+    if (
+      'genreBests' in value &&
+      value.genreBests &&
+      typeof value.genreBests === 'object'
+    ) {
+      for (const [key, record] of Object.entries(value.genreBests)) {
+        if (!isGenreId(key) || !record || typeof record !== 'object') continue;
+        const score =
+          'score' in record && typeof record.score === 'number'
+            ? record.score
+            : 0;
+        const accuracy =
+          'accuracy' in record && typeof record.accuracy === 'number'
+            ? record.accuracy
+            : 0;
+        const grade =
+          'grade' in record && isGradeRank(record.grade) ? record.grade : 'D';
+        genreBests[key] = { score, accuracy, grade };
+      }
+    }
+
+    const savedDateKey =
+      'dailyGoalsDateKey' in value && typeof value.dailyGoalsDateKey === 'string'
+        ? value.dailyGoalsDateKey
+        : todayKey;
+    const sameDay = savedDateKey === todayKey;
+
+    const rawGenres =
+      sameDay &&
+      'dailyGenresPlayed' in value &&
+      Array.isArray(value.dailyGenresPlayed)
+        ? value.dailyGenresPlayed.filter(
+            (item): item is GenreId =>
+              typeof item === 'string' && isGenreId(item)
+          )
+        : [];
+
+    return {
+      genreBests,
+      totalPhrases:
+        'totalPhrases' in value && typeof value.totalPhrases === 'number'
+          ? value.totalPhrases
+          : 0,
+      bestCombo:
+        'bestCombo' in value && typeof value.bestCombo === 'number'
+          ? value.bestCombo
+          : 0,
+      dailyGoalsDateKey: todayKey,
+      dailyPhrasePerfects:
+        sameDay &&
+        'dailyPhrasePerfects' in value &&
+        typeof value.dailyPhrasePerfects === 'number'
+          ? value.dailyPhrasePerfects
+          : 0,
+      dailyMaxCombo:
+        sameDay &&
+        'dailyMaxCombo' in value &&
+        typeof value.dailyMaxCombo === 'number'
+          ? value.dailyMaxCombo
+          : 0,
+      dailyGenresPlayed: rawGenres,
+    };
+  } catch {
+    return defaults;
+  }
 }
 
 class AppState {
@@ -117,6 +256,7 @@ class AppState {
   results: ResultsState | null = null;
   leaderboard: LeaderboardEntry[] = [];
   settings: LocalSettings = loadSettings();
+  progress: LocalProgress = loadProgress();
   private pendingDailySubmission: PendingDailySubmission | null = null;
 
   async loadBootstrap(): Promise<BootstrapResponse> {
@@ -132,6 +272,7 @@ class AppState {
         }
       }
       localStorage.setItem(LAST_DAILY_VISIT_KEY, response.daily.dateKey);
+      this.syncDailyGoalDate(response.daily.dateKey);
       this.bootstrapError = null;
       this.leaderboard = response.leaderboard;
       return response;
@@ -166,6 +307,87 @@ class AppState {
     }
   }
 
+  getDailyGoals(): DailyGoalStatus[] {
+    return [
+      {
+        id: 'perfect-phrase',
+        label: 'Land a Phrase Perfect',
+        done: this.progress.dailyPhrasePerfects >= 1,
+        progressText: `${Math.min(1, this.progress.dailyPhrasePerfects)}/1`,
+      },
+      {
+        id: 'combo-12',
+        label: 'Hit a 12x Combo',
+        done: this.progress.dailyMaxCombo >= 12,
+        progressText: `${Math.min(12, this.progress.dailyMaxCombo)}/12`,
+      },
+      {
+        id: 'two-genres',
+        label: 'Groove in 2 Genres',
+        done: this.progress.dailyGenresPlayed.length >= 2,
+        progressText: `${Math.min(2, this.progress.dailyGenresPlayed.length)}/2`,
+      },
+    ];
+  }
+
+  getGenreBest(genre: GenreId): GenreBestRecord | null {
+    return this.progress.genreBests[genre] ?? null;
+  }
+
+  private syncDailyGoalDate(dateKey: string): void {
+    if (this.progress.dailyGoalsDateKey === dateKey) return;
+    this.progress.dailyGoalsDateKey = dateKey;
+    this.progress.dailyPhrasePerfects = 0;
+    this.progress.dailyMaxCombo = 0;
+    this.progress.dailyGenresPlayed = [];
+    this.saveProgress();
+  }
+
+  private recordProgress(
+    genre: GenreId,
+    result: RunResult,
+    perfectPhrases: number
+  ): { isNewPersonalBest: boolean; newlyCompletedGoals: string[] } {
+    const dateKey = this.bootstrap?.daily.dateKey ?? getDailyConfig().dateKey;
+    this.syncDailyGoalDate(dateKey);
+
+    const beforeDone = new Set(
+      this.getDailyGoals()
+        .filter((goal) => goal.done)
+        .map((goal) => goal.id)
+    );
+
+    const previousBest = this.progress.genreBests[genre];
+    const isNewPersonalBest =
+      result.score > 0 && (!previousBest || result.score > previousBest.score);
+    const grade = gradeForAccuracy(result.accuracy, perfectPhrases);
+    if (isNewPersonalBest) {
+      this.progress.genreBests[genre] = {
+        score: result.score,
+        accuracy: result.accuracy,
+        grade,
+      };
+    }
+
+    this.progress.totalPhrases += result.phrasesCleared;
+    this.progress.bestCombo = Math.max(this.progress.bestCombo, result.maxCombo);
+    this.progress.dailyPhrasePerfects += perfectPhrases;
+    this.progress.dailyMaxCombo = Math.max(
+      this.progress.dailyMaxCombo,
+      result.maxCombo
+    );
+    if (!this.progress.dailyGenresPlayed.includes(genre)) {
+      this.progress.dailyGenresPlayed.push(genre);
+    }
+
+    const newlyCompletedGoals = this.getDailyGoals()
+      .filter((goal) => goal.done && !beforeDone.has(goal.id))
+      .map((goal) => goal.label);
+
+    this.saveProgress();
+    return { isNewPersonalBest, newlyCompletedGoals };
+  }
+
   async beginSession(
     options: SessionOptions
   ): Promise<StartRunResponse | null> {
@@ -194,9 +416,10 @@ class AppState {
   async submitDaily(
     logs: PhraseLog[],
     result: RunResult,
-    genre: GenreId
+    genre: GenreId,
+    perfectPhrases = 0
   ): Promise<ResultsState> {
-    this.pendingDailySubmission = { logs, result, genre };
+    this.pendingDailySubmission = { logs, result, genre, perfectPhrases };
     const runId = this.startRun?.runId;
     let submission: SubmitRunResponse | null = null;
     let submissionError: string | null = null;
@@ -224,12 +447,21 @@ class AppState {
     ) {
       submissionError = 'Unranked run — sign in or reconnect to submit scores.';
     }
+
+    const finalResult = submission?.result ?? result;
+    const progressUpdate = this.recordProgress(
+      genre,
+      finalResult,
+      perfectPhrases
+    );
     this.results = {
       mode: 'daily',
       genre,
-      result: submission?.result ?? result,
+      result: finalResult,
       submission,
       submissionError,
+      perfectPhrases,
+      ...progressUpdate,
     };
     return this.results;
   }
@@ -246,7 +478,12 @@ class AppState {
   async retryDailySubmission(): Promise<ResultsState | null> {
     const pending = this.pendingDailySubmission;
     if (!pending) return this.results;
-    return this.submitDaily(pending.logs, pending.result, pending.genre);
+    return this.submitDaily(
+      pending.logs,
+      pending.result,
+      pending.genre,
+      pending.perfectPhrases
+    );
   }
 
   async getScoreCommentPreview(): Promise<string> {
@@ -270,8 +507,10 @@ class AppState {
   async deleteMyData(): Promise<string> {
     const response = await trpc.privacy.deleteMyData.mutate();
     localStorage.removeItem(SETTINGS_KEY);
+    localStorage.removeItem(PROGRESS_KEY);
     localStorage.removeItem(LAST_DAILY_VISIT_KEY);
     this.settings = defaultSettings();
+    this.progress = defaultProgress(getDailyConfig().dateKey);
     await this.loadBootstrap();
     this.startRun = null;
     this.results = null;
@@ -279,13 +518,20 @@ class AppState {
     return response.message;
   }
 
-  completePractice(result: RunResult, genre: GenreId): ResultsState {
+  completePractice(
+    result: RunResult,
+    genre: GenreId,
+    perfectPhrases = 0
+  ): ResultsState {
+    const progressUpdate = this.recordProgress(genre, result, perfectPhrases);
     this.results = {
       mode: 'practice',
       genre,
       result,
       submission: null,
       submissionError: null,
+      perfectPhrases,
+      ...progressUpdate,
     };
     return this.results;
   }
@@ -293,8 +539,10 @@ class AppState {
   completeDemo(
     result: RunResult,
     genre: GenreId,
-    demoIndex: number
+    demoIndex: number,
+    perfectPhrases = 0
   ): ResultsState {
+    const progressUpdate = this.recordProgress(genre, result, perfectPhrases);
     this.results = {
       mode: 'demo',
       genre,
@@ -302,6 +550,8 @@ class AppState {
       submission: null,
       submissionError: null,
       demoIndex,
+      perfectPhrases,
+      ...progressUpdate,
     };
     return this.results;
   }
@@ -317,6 +567,14 @@ class AppState {
     this.saveSettings();
   }
 
+  adjustAudioOffset(deltaMs: number): number {
+    this.settings.audioOffsetMs = clampAudioOffset(
+      this.settings.audioOffsetMs + deltaMs
+    );
+    this.saveSettings();
+    return this.settings.audioOffsetMs;
+  }
+
   completeTutorial(): void {
     this.settings.tutorialComplete = true;
     this.saveSettings();
@@ -329,7 +587,19 @@ class AppState {
   }
 
   private saveSettings(): void {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings));
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings));
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }
+
+  private saveProgress(): void {
+    try {
+      localStorage.setItem(PROGRESS_KEY, JSON.stringify(this.progress));
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
   }
 }
 

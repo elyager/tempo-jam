@@ -1,10 +1,12 @@
-import { GameObjects, Scene } from 'phaser';
+import { GameObjects, Geom, Scene } from 'phaser';
 import {
   navigateTo,
   showLoginPrompt,
   showToast,
 } from '@devvit/web/client';
-import { GENRES, getDailyConfig } from '../../shared/rhythm';
+import type { DifficultyTier, GenreId } from '../../shared/api';
+import { GENRE_ORDER, GENRES, getDailyConfig } from '../../shared/rhythm';
+import { RhythmAudio } from '../audio/RhythmAudio';
 import { appState, createDemoSession, type SessionOptions } from '../state';
 import {
   COLORS,
@@ -17,13 +19,31 @@ import {
   createSectionLabel,
   createStageBackground,
   drawChamferedRect,
+  drawDifficultyDiamonds,
+  formatUtcCountdown,
+  gradeColor,
+  prefersReducedMotion,
 } from '../theme';
+
+const TIER_NAMES: Record<DifficultyTier, string> = {
+  1: 'QUARTERS',
+  2: 'EIGHTHS',
+  3: 'TRIPLETS',
+  4: '16THS',
+};
+
+const TEMPO_PRESETS = [0.75, 0.85, 1.0, 1.15];
 
 export class MainMenu extends Scene {
   private layout: GameObjects.Container | null = null;
+  private audio: RhythmAudio | null = null;
   private loading = true;
   private actionBusy = false;
   private deleteConfirmation = false;
+  private practiceOpen = false;
+  private selectedGenre: GenreId = 'reggae';
+  private selectedTier: DifficultyTier = 1;
+  private selectedTempo = 1;
 
   constructor() {
     super('MainMenu');
@@ -31,10 +51,23 @@ export class MainMenu extends Scene {
 
   create(): void {
     this.game.loop.setFPSLimit(30);
+    this.audio = new RhythmAudio(this, appState.settings.soundEnabled);
+    this.selectedGenre = appState.settings.practiceGenre;
+    this.selectedTier = appState.settings.practiceTier;
+    this.selectedTempo = appState.settings.practiceTempo;
+    this.practiceOpen = false;
+    this.deleteConfirmation = false;
+    this.loading = appState.bootstrap === null;
+
+    if (!prefersReducedMotion()) {
+      this.cameras.main.fadeIn(160, 7, 8, 18);
+    }
+
     this.render();
     this.scale.on('resize', this.render, this);
     this.events.once('shutdown', () => {
       this.scale.off('resize', this.render, this);
+      this.audio?.cancelScheduled();
     });
     void this.loadDaily();
   }
@@ -42,12 +75,31 @@ export class MainMenu extends Scene {
   private async loadDaily(): Promise<void> {
     await appState.loadBootstrap();
     this.loading = false;
-    this.render();
+    if (this.scene.isActive()) this.render();
   }
 
   private startSession(options: SessionOptions): void {
+    this.audio?.playUiClick(740);
     const nextScene = appState.settings.tutorialComplete ? 'Game' : 'Tutorial';
     this.scene.start(nextScene, options);
+  }
+
+  private openTutorial(): void {
+    this.audio?.playUiClick(620);
+    const daily = appState.bootstrap?.daily ?? getDailyConfig();
+    this.scene.start('Tutorial', {
+      mode: 'daily',
+      genre: daily.genre,
+      tier: 1,
+      tempoScale: 1,
+    });
+  }
+
+  private toggleSound(): void {
+    const enabled = appState.toggleSound();
+    this.audio?.setEnabled(enabled);
+    if (enabled) this.audio?.playUiClick(680);
+    this.render();
   }
 
   private contactSupport(): void {
@@ -85,29 +137,63 @@ export class MainMenu extends Scene {
   private render(): void {
     this.layout?.destroy(true);
     const { width, height } = this.scale;
-    const compact = width < 720 || height < 650;
     this.cameras.resize(width, height);
     this.layout = this.add.container(0, 0);
 
+    if (this.practiceOpen) {
+      this.renderPracticeStudio(width, height);
+    } else {
+      this.renderHome(width, height);
+    }
+  }
+
+  private renderHome(width: number, height: number): void {
+    if (!this.layout) return;
+    const compact = width < 700 || height < 660;
     const daily = appState.bootstrap?.daily ?? getDailyConfig();
     const config = GENRES[daily.genre];
+
     this.layout.add(
       createStageBackground(this, width, height, config.accentColor)
     );
 
+    // Top utility bar
+    const topY = compact ? 24 : 30;
+    const soundLabel = appState.settings.soundEnabled ? '♪ SOUND ON' : '♪ MUTED';
+    const soundBtn = this.createMiniChip(
+      compact ? 64 : 82,
+      topY,
+      soundLabel,
+      appState.settings.soundEnabled ? COLORS.cyan : COLORS.muted,
+      () => this.toggleSound()
+    );
+    const howToBtn = this.createMiniChip(
+      width - (compact ? 68 : 86),
+      topY,
+      '? HOW TO PLAY',
+      COLORS.text,
+      () => this.openTutorial()
+    );
+
+    const streakCount = appState.bootstrap?.streak.current ?? 0;
+    const topCenterText =
+      streakCount > 0
+        ? `🔥 ${streakCount}-DAY STREAK  •  NEXT JAM ${formatUtcCountdown()}`
+        : `DAILY RHYTHM  •  NEXT JAM ${formatUtcCountdown()}`;
     const topLabel = this.add
-      .text(width / 2, compact ? 30 : 42, 'DAILY RHYTHM // SERVER-VALIDATED', {
+      .text(width / 2, topY, topCenterText, {
         fontFamily: FONT_MONO,
         fontSize: compact ? '9px' : '11px',
-        color: colorHex(config.accentColor),
-        letterSpacing: 2,
+        color: colorHex(streakCount > 0 ? COLORS.highlight : config.accentColor),
+        letterSpacing: 1.4,
         resolution: TEXT_RESOLUTION,
       })
       .setOrigin(0.5);
 
-    const titleSize = compact ? Math.min(68, width * 0.14) : 88;
+    // Logo
+    const titleSize = compact ? Math.min(60, width * 0.13) : 82;
     const title = this.add
-      .text(width / 2, compact ? 78 : 104, 'TEMPO JAM', {
+      .text(width / 2, compact ? 66 : 86, 'TEMPO JAM', {
         fontFamily: FONT_DISPLAY,
         fontSize: `${titleSize}px`,
         fontStyle: '600',
@@ -116,11 +202,12 @@ export class MainMenu extends Scene {
         resolution: TEXT_RESOLUTION,
       })
       .setOrigin(0.5);
-    title.setShadow(5, 0, colorHex(COLORS.magenta), 0, true, false);
+    title.setShadow(4, 0, colorHex(COLORS.magenta), 0, true, false);
 
-    const panelWidth = Math.min(width - 36, compact ? 560 : 700);
-    const panelHeight = compact ? Math.min(260, height * 0.41) : 292;
-    const panelY = compact ? height * 0.43 : height * 0.46;
+    // Hero Daily Card
+    const panelWidth = Math.min(width - 28, compact ? 580 : 760);
+    const panelHeight = compact ? Math.min(286, height * 0.44) : 316;
+    const panelY = compact ? height * 0.41 : height * 0.44;
     const panel = this.add.graphics().setPosition(width / 2, panelY);
     drawChamferedRect(
       panel,
@@ -128,119 +215,182 @@ export class MainMenu extends Scene {
       panelHeight,
       COLORS.surface,
       config.accentColor,
-      0.96,
-      18
+      0.95,
+      18,
+      1.8,
+      0.85
     );
+    // Accent top stripe
+    panel.fillStyle(config.accentColor, 1);
+    panel.fillRect(-panelWidth / 2 + 18, -panelHeight / 2, panelWidth * 0.4, 3.5);
 
-    const contentLeft = width / 2 - panelWidth / 2 + (compact ? 24 : 36);
+    const contentLeft = width / 2 - panelWidth / 2 + (compact ? 20 : 32);
+    const panelTop = panelY - panelHeight / 2;
+
     const section = createSectionLabel(
       this,
       contentLeft,
-      panelY - panelHeight / 2 + 30,
+      panelTop + 26,
       "TODAY'S GROOVE",
       config.accentColor
     );
-    const genre = this.add
-      .text(contentLeft, panelY - 50, config.name.toUpperCase(), {
+
+    const genreText = this.add
+      .text(contentLeft, panelTop + (compact ? 66 : 74), config.name.toUpperCase(), {
         fontFamily: FONT_DISPLAY,
-        fontSize: compact ? '48px' : '64px',
+        fontSize: compact ? '46px' : '62px',
         fontStyle: '600',
         color: colorHex(COLORS.text),
         letterSpacing: 2,
         resolution: TEXT_RESOLUTION,
       })
       .setOrigin(0, 0.5);
-    const origin = this.add
+
+    const originText = this.add
       .text(
         contentLeft,
-        panelY + 2,
+        panelTop + (compact ? 102 : 114),
         `${config.origin.toUpperCase()}  •  ${config.baseBpm} BPM`,
         {
           fontFamily: FONT_MONO,
           fontSize: compact ? '9px' : '11px',
           color: colorHex(config.accentColor),
-          letterSpacing: 1,
+          letterSpacing: 1.1,
           resolution: TEXT_RESOLUTION,
         }
       )
       .setOrigin(0, 0.5);
-    const description = this.add
-      .text(contentLeft, panelY + 38, config.description, {
+
+    const descText = this.add
+      .text(contentLeft, panelTop + (compact ? 132 : 148), config.description, {
         fontFamily: FONT_UI,
-        fontSize: compact ? '13px' : '16px',
+        fontSize: compact ? '12px' : '15px',
         color: colorHex(COLORS.text),
         wordWrap: { width: panelWidth * 0.52 },
         resolution: TEXT_RESOLUTION,
       })
       .setOrigin(0, 0.5);
 
+    // Competition status
     const socialSummary = appState.bootstrap
       ? appState.bootstrap.rival
-        ? `#${appState.bootstrap.playerRank} // ${appState.bootstrap.rival.gap.toLocaleString()} TO PASS u/${appState.bootstrap.rival.username}\n${appState.bootstrap.participantCount} PLAYERS // ${appState.bootstrap.streak.current}-DAY STREAK`
-        : `${appState.bootstrap.participantCount} PLAYERS // ${appState.bootstrap.hasRanked ? `RANK #${appState.bootstrap.playerRank ?? '—'}` : 'FIRST RUN SETS YOUR RANK'}\n${appState.bootstrap.streak.current}-DAY STREAK // ${appState.bootstrap.streak.freezeAvailable ? 'FREEZE READY' : 'FREEZE USED'}`
-      : 'LOADING TODAY’S COMPETITION';
-    const social = this.add
-      .text(contentLeft, panelY + 92, socialSummary, {
+        ? `#${appState.bootstrap.playerRank} // ${appState.bootstrap.rival.gap.toLocaleString()} PTS TO PASS u/${appState.bootstrap.rival.username}`
+        : `${appState.bootstrap.participantCount} PLAYERS TODAY // ${appState.bootstrap.hasRanked ? `RANK #${appState.bootstrap.playerRank ?? '—'}` : 'FIRST RUN SETS YOUR RANK'}`
+      : 'SYNCING DAILY LEADERBOARD…';
+
+    const socialText = this.add
+      .text(contentLeft, panelTop + (compact ? 174 : 194), socialSummary, {
         fontFamily: FONT_MONO,
         fontSize: compact ? '8px' : '10px',
         color: colorHex(COLORS.highlight),
-        lineSpacing: 5,
+        wordWrap: { width: panelWidth * 0.54 },
         resolution: TEXT_RESOLUTION,
       })
       .setOrigin(0, 0.5);
 
+    // Daily Goals mini-checklist
+    const goals = appState.getDailyGoals();
+    const goalsLabel = goals
+      .map((g) => `${g.done ? '✓' : '○'} ${g.label.toUpperCase()} (${g.progressText})`)
+      .join('\n');
+    const goalsText = this.add
+      .text(contentLeft, panelTop + panelHeight - (compact ? 38 : 44), goalsLabel, {
+        fontFamily: FONT_MONO,
+        fontSize: compact ? '8px' : '9px',
+        color: colorHex(COLORS.muted),
+        lineSpacing: 4,
+        resolution: TEXT_RESOLUTION,
+      })
+      .setOrigin(0, 0.5);
+
+    // Right column: Mascot + Top 5 Leaderboard
+    const rightColX = width / 2 + panelWidth * 0.25;
+    const topEntries = (appState.bootstrap?.leaderboard ?? []).slice(0, 5);
+
+    const mascotSize = topEntries.length > 0
+      ? compact ? 104 : 132
+      : compact ? 168 : 210;
+    const mascotY = topEntries.length > 0
+      ? panelTop + (compact ? 116 : 134)
+      : panelY + panelHeight * 0.34;
+
+    const mascotAura = this.add.circle(
+      rightColX,
+      mascotY - mascotSize * 0.44,
+      mascotSize * 0.44,
+      config.accentColor,
+      0.13
+    );
     const performer = this.add
-      .sprite(
-        width / 2 + panelWidth * 0.28,
-        panelY + panelHeight * 0.35,
-        'crew',
-        config.mascotFrame
-      )
+      .sprite(rightColX, mascotY, 'crew', config.mascotFrame)
       .setOrigin(0.5, 1)
-      .setDisplaySize(compact ? 180 : 220, compact ? 180 : 220);
+      .setDisplaySize(mascotSize, mascotSize);
     if (daily.genre === 'funk') performer.setCrop(0, 0, 480, 512);
 
-    const topEntries = appState.bootstrap?.leaderboard ?? [];
-    performer.setVisible(topEntries.length === 0);
-    const boardX = width / 2 + panelWidth * 0.1;
-    const boardHeader = createSectionLabel(
-      this,
-      boardX,
-      panelY - panelHeight / 2 + 30,
-      'TOP 10 // THIS POST',
-      COLORS.magenta
-    ).setVisible(topEntries.length > 0);
-    const board = this.add
-      .text(
-        boardX,
-        panelY - panelHeight * 0.28,
-        topEntries
-          .map(
-            (entry) =>
-              `${entry.rank.toString().padStart(2, '0')}  ${entry.isCurrentUser ? 'YOU' : `u/${entry.username}`}  ${entry.score.toLocaleString()}`
-          )
-          .join('\n'),
-        {
-          fontFamily: FONT_MONO,
-          fontSize: compact ? '7px' : '9px',
-          color: colorHex(COLORS.text),
-          lineSpacing: compact ? 4 : 6,
-          resolution: TEXT_RESOLUTION,
-        }
-      )
-      .setOrigin(0, 0)
-      .setVisible(topEntries.length > 0);
+    this.layout.add([
+      soundBtn,
+      howToBtn,
+      topLabel,
+      title,
+      panel,
+      section,
+      genreText,
+      originText,
+      descText,
+      socialText,
+      goalsText,
+      mascotAura,
+      performer,
+    ]);
 
-    const buttonY = Math.min(height - 82, panelY + panelHeight / 2 + 48);
-    const buttonWidth = Math.min(250, (width - 58) / 2);
+    if (topEntries.length > 0) {
+      const boardLeft = width / 2 + panelWidth * 0.06;
+      const boardHeader = this.add
+        .text(boardLeft, mascotY + 14, 'TOP 5 // THIS POST', {
+          fontFamily: FONT_MONO,
+          fontSize: compact ? '8px' : '10px',
+          color: colorHex(COLORS.magenta),
+          letterSpacing: 1.4,
+          resolution: TEXT_RESOLUTION,
+        })
+        .setOrigin(0, 0.5);
+
+      const boardText = this.add
+        .text(
+          boardLeft,
+          mascotY + 28,
+          topEntries
+            .map((entry) => {
+              const name = entry.isCurrentUser
+                ? 'YOU'
+                : `u/${entry.username.slice(0, 12)}`;
+              return `${entry.rank.toString().padStart(2, '0')}  ${name.padEnd(14, ' ')} ${entry.score.toLocaleString()}`;
+            })
+            .join('\n'),
+          {
+            fontFamily: FONT_MONO,
+            fontSize: compact ? '8px' : '10px',
+            color: colorHex(COLORS.text),
+            lineSpacing: compact ? 4 : 6,
+            resolution: TEXT_RESOLUTION,
+          }
+        )
+        .setOrigin(0, 0);
+
+      this.layout.add([boardHeader, boardText]);
+    }
+
+    // Action Buttons
+    const buttonY = Math.min(height - 122, panelY + panelHeight / 2 + (compact ? 42 : 48));
+    const buttonWidth = Math.min(270, (width - 48) / 2);
     const dailyButton = createArcadeButton(
       this,
       width / 2 - buttonWidth * 0.53,
       buttonY,
       this.loading
-        ? 'Loading Daily'
+        ? 'Loading Daily…'
         : appState.bootstrap?.hasRanked
-          ? 'Practice Today'
+          ? 'Replay Today'
           : 'Play Ranked Daily',
       () => {
         if (this.loading) return;
@@ -251,42 +401,50 @@ export class MainMenu extends Scene {
           tempoScale: 1,
         });
       },
-      { width: buttonWidth, height: compact ? 44 : 50, fontSize: 14 }
+      {
+        width: buttonWidth,
+        height: compact ? 48 : 54,
+        fontSize: compact ? 13 : 15,
+        accent: COLORS.cyan,
+      }
     );
+
     const practiceButton = createArcadeButton(
       this,
       width / 2 + buttonWidth * 0.53,
       buttonY,
-      'Practice',
-      () =>
-        this.startSession({
-          mode: 'practice',
-          genre: appState.settings.practiceGenre,
-          tier: appState.settings.practiceTier,
-          tempoScale: appState.settings.practiceTempo,
-        }),
+      'Practice Studio',
+      () => {
+        this.audio?.playUiClick(640);
+        this.practiceOpen = true;
+        this.render();
+      },
       {
         width: buttonWidth,
-        height: compact ? 44 : 50,
-        fontSize: 14,
+        height: compact ? 48 : 54,
+        fontSize: compact ? 13 : 15,
         accent: COLORS.magenta,
         secondary: true,
       }
     );
+
     const demoButton = createArcadeButton(
       this,
       width / 2,
       Math.min(height - 66, buttonY + (compact ? 54 : 60)),
-      'Demo Tour // 6 Grooves',
+      'World Tour // 6 Grooves',
       () => this.startSession(createDemoSession(0)),
       {
-        width: Math.min(520, width - 36),
-        height: compact ? 42 : 48,
+        width: Math.min(buttonWidth * 2.06, width - 32),
+        height: compact ? 44 : 46,
         fontSize: compact ? 12 : 14,
         accent: COLORS.highlight,
+        secondary: true,
       }
     );
-    const utilityY = height - (compact ? 43 : 47);
+
+    // Utility & Privacy Footer
+    const utilityY = height - (compact ? 36 : 38);
     const support = this.add
       .text(width * 0.3, utilityY, 'CONTACT SUPPORT', {
         fontFamily: FONT_MONO,
@@ -297,6 +455,7 @@ export class MainMenu extends Scene {
       .setOrigin(0.5)
       .setInteractive({ useHandCursor: true })
       .on('pointerup', () => this.contactSupport());
+
     const deleteData = this.add
       .text(
         width * 0.7,
@@ -306,7 +465,7 @@ export class MainMenu extends Scene {
           fontFamily: FONT_MONO,
           fontSize: compact ? '8px' : '10px',
           color: colorHex(
-            this.deleteConfirmation ? COLORS.highlight : COLORS.muted
+            this.deleteConfirmation ? COLORS.danger : COLORS.muted
           ),
           resolution: TEXT_RESOLUTION,
         }
@@ -315,35 +474,25 @@ export class MainMenu extends Scene {
       .setInteractive({ useHandCursor: true })
       .on('pointerup', () => void this.handleDeleteMyData());
     if (this.actionBusy) deleteData.disableInteractive().setAlpha(0.45);
+
     const footer = this.add
       .text(
         width / 2,
-        height - 18,
+        height - 15,
         appState.bootstrapError
           ? 'OFFLINE MODE // DAILY SCORES UNRANKED'
-          : `${appState.bootstrap?.username ?? 'GUEST'} // ${appState.bootstrap?.ranked ? 'RANKED' : 'UNRANKED'}`,
+          : `${appState.bootstrap?.username ? `u/${appState.bootstrap.username}` : 'GUEST'} // ${appState.bootstrap?.ranked ? 'RANKED READY' : 'UNRANKED'} // BEST COMBO ${appState.progress.bestCombo}x`,
         {
           fontFamily: FONT_MONO,
           fontSize: compact ? '8px' : '10px',
           color: colorHex(COLORS.muted),
-          letterSpacing: 1.1,
+          letterSpacing: 1,
           resolution: TEXT_RESOLUTION,
         }
       )
       .setOrigin(0.5);
 
     this.layout.add([
-      topLabel,
-      title,
-      panel,
-      section,
-      genre,
-      origin,
-      description,
-      social,
-      performer,
-      boardHeader,
-      board,
       dailyButton,
       practiceButton,
       demoButton,
@@ -351,5 +500,317 @@ export class MainMenu extends Scene {
       deleteData,
       footer,
     ]);
+  }
+
+  private renderPracticeStudio(width: number, height: number): void {
+    if (!this.layout) return;
+    const compact = width < 700 || height < 660;
+    const activeGenre = GENRES[this.selectedGenre];
+
+    this.layout.add(
+      createStageBackground(this, width, height, activeGenre.accentColor)
+    );
+
+    const headerY = compact ? 28 : 38;
+    const backBtn = this.createMiniChip(
+      compact ? 58 : 74,
+      headerY,
+      '← BACK',
+      COLORS.text,
+      () => {
+        this.audio?.playUiClick(520);
+        this.practiceOpen = false;
+        this.render();
+      }
+    );
+
+    const heading = this.add
+      .text(width / 2, headerY, 'PRACTICE STUDIO', {
+        fontFamily: FONT_DISPLAY,
+        fontSize: compact ? '38px' : '48px',
+        fontStyle: '600',
+        color: colorHex(COLORS.text),
+        letterSpacing: 2.5,
+        resolution: TEXT_RESOLUTION,
+      })
+      .setOrigin(0.5);
+
+    const subtitle = this.add
+      .text(width / 2, headerY + (compact ? 26 : 32), 'UNRANKED // NO-FAIL // PICK YOUR GROOVE', {
+        fontFamily: FONT_MONO,
+        fontSize: compact ? '9px' : '10px',
+        color: colorHex(COLORS.magenta),
+        letterSpacing: 1.6,
+        resolution: TEXT_RESOLUTION,
+      })
+      .setOrigin(0.5);
+
+    this.layout.add([backBtn, heading, subtitle]);
+
+    // 6-Genre Grid
+    const cols = width < 540 ? 2 : 3;
+    const rows = Math.ceil(GENRE_ORDER.length / cols);
+    const gridWidth = Math.min(width - 32, 740);
+    const gap = compact ? 10 : 14;
+    const cardW = (gridWidth - gap * (cols - 1)) / cols;
+    const cardH = compact ? Math.min(92, height * 0.145) : 106;
+    const gridStartX = width / 2 - gridWidth / 2;
+    const gridStartY = headerY + (compact ? 50 : 62);
+
+    GENRE_ORDER.forEach((genreId, index) => {
+      if (!this.layout) return;
+      const col = index % cols;
+      const row = Math.floor(index / cols);
+      const cx = gridStartX + col * (cardW + gap) + cardW / 2;
+      const cy = gridStartY + row * (cardH + gap) + cardH / 2;
+      const genre = GENRES[genreId];
+      const selected = genreId === this.selectedGenre;
+      const best = appState.getGenreBest(genreId);
+
+      const card = this.add.container(cx, cy);
+      const bg = this.add.graphics();
+      drawChamferedRect(
+        bg,
+        cardW,
+        cardH,
+        selected ? COLORS.surfaceRaised : COLORS.surface,
+        selected ? genre.accentColor : COLORS.muted,
+        0.96,
+        10,
+        selected ? 2.4 : 1.2,
+        selected ? 1 : 0.45
+      );
+      bg.fillStyle(genre.accentColor, selected ? 1 : 0.65);
+      bg.fillRect(-cardW / 2 + 10, -cardH / 2, cardW * 0.45, 3);
+
+      const nameText = this.add
+        .text(-cardW / 2 + 12, -cardH / 2 + (compact ? 22 : 26), genre.name.toUpperCase(), {
+          fontFamily: FONT_DISPLAY,
+          fontSize: compact ? '26px' : '30px',
+          fontStyle: '600',
+          color: colorHex(COLORS.text),
+          letterSpacing: 1.2,
+          resolution: TEXT_RESOLUTION,
+        })
+        .setOrigin(0, 0.5);
+
+      const metaText = this.add
+        .text(
+          -cardW / 2 + 12,
+          -cardH / 2 + (compact ? 45 : 52),
+          `${genre.baseBpm} BPM • ${genre.origin.split(' ')[0]?.toUpperCase() ?? ''}`,
+          {
+            fontFamily: FONT_MONO,
+            fontSize: compact ? '8px' : '9px',
+            color: colorHex(genre.accentColor),
+            resolution: TEXT_RESOLUTION,
+          }
+        )
+        .setOrigin(0, 0.5);
+
+      const bestText = this.add
+        .text(
+          -cardW / 2 + 12,
+          cardH / 2 - (compact ? 16 : 18),
+          best ? `BEST ${best.grade} • ${best.score.toLocaleString()}` : 'NEW GROOVE',
+          {
+            fontFamily: FONT_MONO,
+            fontSize: compact ? '8px' : '9px',
+            color: colorHex(best ? gradeColor(best.grade) : COLORS.muted),
+            resolution: TEXT_RESOLUTION,
+          }
+        )
+        .setOrigin(0, 0.5);
+
+      card.add([bg, nameText, metaText, bestText]);
+      card.setSize(cardW, cardH);
+      card.setInteractive(
+        new Geom.Rectangle(0, 0, cardW, cardH),
+        Geom.Rectangle.Contains
+      );
+      if (card.input) card.input.cursor = 'pointer';
+      card.on('pointerup', () => {
+        this.audio?.playUiClick(600 + index * 45);
+        this.selectedGenre = genreId;
+        appState.setPracticeSettings(
+          this.selectedGenre,
+          this.selectedTier,
+          this.selectedTempo
+        );
+        this.render();
+      });
+
+      this.layout.add(card);
+    });
+
+    // Difficulty Tier Row
+    const controlsTop = gridStartY + rows * (cardH + gap) + (compact ? 14 : 20);
+    const tierLabel = this.add
+      .text(width / 2, controlsTop, `DIFFICULTY  //  TIER ${this.selectedTier} — ${TIER_NAMES[this.selectedTier]}`, {
+        fontFamily: FONT_MONO,
+        fontSize: compact ? '9px' : '11px',
+        color: colorHex(COLORS.cyan),
+        letterSpacing: 1.4,
+        resolution: TEXT_RESOLUTION,
+      })
+      .setOrigin(0.5);
+    this.layout.add(tierLabel);
+
+    const tiers: DifficultyTier[] = [1, 2, 3, 4];
+    const tierBtnW = Math.min(130, (gridWidth - 30) / 4);
+    const tierRowY = controlsTop + (compact ? 30 : 34);
+    tiers.forEach((tier, idx) => {
+      if (!this.layout) return;
+      const bx =
+        width / 2 - ((tiers.length - 1) * (tierBtnW + 10)) / 2 + idx * (tierBtnW + 10);
+      const selected = tier === this.selectedTier;
+      const btn = this.add.container(bx, tierRowY);
+      const g = this.add.graphics();
+      drawChamferedRect(
+        g,
+        tierBtnW,
+        40,
+        selected ? COLORS.surfaceRaised : COLORS.surface,
+        selected ? COLORS.cyan : COLORS.muted,
+        0.95,
+        8,
+        selected ? 2 : 1,
+        selected ? 0.95 : 0.45
+      );
+      drawDifficultyDiamonds(
+        g,
+        -((3 * 13) / 2),
+        0,
+        tier,
+        selected ? COLORS.cyan : COLORS.muted,
+        4.5,
+        13
+      );
+      btn.add(g);
+      btn.setSize(tierBtnW, 40);
+      btn.setInteractive(new Geom.Rectangle(0, 0, tierBtnW, 40), Geom.Rectangle.Contains);
+      if (btn.input) btn.input.cursor = 'pointer';
+      btn.on('pointerup', () => {
+        this.audio?.playUiClick(560 + tier * 60);
+        this.selectedTier = tier;
+        appState.setPracticeSettings(
+          this.selectedGenre,
+          this.selectedTier,
+          this.selectedTempo
+        );
+        this.render();
+      });
+      this.layout.add(btn);
+    });
+
+    // Tempo Row
+    const tempoTop = tierRowY + (compact ? 36 : 42);
+    const effectiveBpm = Math.round(activeGenre.baseBpm * this.selectedTempo);
+    const tempoLabel = this.add
+      .text(
+        width / 2,
+        tempoTop,
+        `TEMPO  //  ${Math.round(this.selectedTempo * 100)}% (${effectiveBpm} BPM)`,
+        {
+          fontFamily: FONT_MONO,
+          fontSize: compact ? '9px' : '11px',
+          color: colorHex(COLORS.highlight),
+          letterSpacing: 1.4,
+          resolution: TEXT_RESOLUTION,
+        }
+      )
+      .setOrigin(0.5);
+    this.layout.add(tempoLabel);
+
+    const tempoRowY = tempoTop + (compact ? 28 : 32);
+    TEMPO_PRESETS.forEach((preset, idx) => {
+      if (!this.layout) return;
+      const bx =
+        width / 2 -
+        ((TEMPO_PRESETS.length - 1) * (tierBtnW + 10)) / 2 +
+        idx * (tierBtnW + 10);
+      const selected = Math.abs(this.selectedTempo - preset) < 0.01;
+      const btn = createArcadeButton(
+        this,
+        bx,
+        tempoRowY,
+        `${Math.round(preset * 100)}%`,
+        () => {
+          this.audio?.playUiClick(620 + idx * 50);
+          this.selectedTempo = preset;
+          appState.setPracticeSettings(
+            this.selectedGenre,
+            this.selectedTier,
+            this.selectedTempo
+          );
+          this.render();
+        },
+        {
+          width: tierBtnW,
+          height: 44,
+          fontSize: 13,
+          accent: selected ? COLORS.highlight : COLORS.muted,
+          secondary: !selected,
+        }
+      );
+      this.layout.add(btn);
+    });
+
+    // Launch Practice CTA
+    const startBtn = createArcadeButton(
+      this,
+      width / 2,
+      Math.min(height - 36, tempoRowY + (compact ? 54 : 62)),
+      `Start ${activeGenre.name} Practice`,
+      () => {
+        appState.setPracticeSettings(
+          this.selectedGenre,
+          this.selectedTier,
+          this.selectedTempo
+        );
+        this.startSession({
+          mode: 'practice',
+          genre: this.selectedGenre,
+          tier: this.selectedTier,
+          tempoScale: this.selectedTempo,
+        });
+      },
+      {
+        width: Math.min(360, width - 40),
+        height: compact ? 48 : 54,
+        fontSize: 15,
+        accent: activeGenre.accentColor,
+      }
+    );
+    this.layout.add(startBtn);
+  }
+
+  private createMiniChip(
+    x: number,
+    y: number,
+    label: string,
+    accent: number,
+    onTap: () => void
+  ): GameObjects.Container {
+    const container = this.add.container(x, y);
+    const text = this.add
+      .text(0, 0, label, {
+        fontFamily: FONT_MONO,
+        fontSize: '10px',
+        color: colorHex(accent),
+        letterSpacing: 1,
+        resolution: TEXT_RESOLUTION,
+      })
+      .setOrigin(0.5);
+    const w = Math.max(96, text.width + 22);
+    const h = 30;
+    const bg = this.add.graphics();
+    drawChamferedRect(bg, w, h, COLORS.surface, accent, 0.9, 6, 1, 0.55);
+    container.add([bg, text]);
+    container.setSize(w, h);
+    container.setInteractive(new Geom.Rectangle(0, 0, w, h), Geom.Rectangle.Contains);
+    if (container.input) container.input.cursor = 'pointer';
+    container.on('pointerup', onTap);
+    return container;
   }
 }
