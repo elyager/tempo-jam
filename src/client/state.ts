@@ -22,6 +22,7 @@ import {
   isGenreId,
   isoWeekKey,
 } from '../shared/rhythm';
+import { clampAudioOffset } from './audioCalibration';
 import { trpc } from './api';
 import {
   recordNextDayReturn,
@@ -141,10 +142,6 @@ function isGradeRank(value: unknown): value is GradeRank {
     value === 'C' ||
     value === 'D'
   );
-}
-
-function clampAudioOffset(value: number): number {
-  return Math.max(-100, Math.min(100, Math.round(value / 10) * 10));
 }
 
 function loadSettings(): LocalSettings {
@@ -673,6 +670,12 @@ class AppState {
     this.settings.audioOffsetMs = clampAudioOffset(
       this.settings.audioOffsetMs + deltaMs
     );
+    this.saveSettings();
+    return this.settings.audioOffsetMs;
+  }
+
+  setAudioOffset(offsetMs: number): number {
+    this.settings.audioOffsetMs = clampAudioOffset(offsetMs);
     this.saveSettings();
     return this.settings.audioOffsetMs;
   }

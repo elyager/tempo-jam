@@ -32,7 +32,9 @@ import {
   mascotFrameNeedsCrop,
   phraseDurationMs,
 } from '../../shared/rhythm';
+import { CalibrationOverlay } from '../CalibrationOverlay';
 import { RhythmAudio } from '../audio/RhythmAudio';
+import { formatOffsetMs } from '../audioCalibration';
 import { appState, createDemoSession, type SessionOptions } from '../state';
 import {
   COLORS,
@@ -75,6 +77,7 @@ export class MainMenu extends Scene {
   private customDraft: CustomGrooveSpec = createDefaultCustomGroove('bossa');
   private previewPlayhead: GameObjects.Rectangle | null = null;
   private previewTween: Tweens.Tween | null = null;
+  private calibrationOverlay: CalibrationOverlay | null = null;
 
   constructor() {
     super('MainMenu');
@@ -99,6 +102,8 @@ export class MainMenu extends Scene {
     this.scale.on('resize', this.render, this);
     this.events.once('shutdown', () => {
       this.scale.off('resize', this.render, this);
+      this.calibrationOverlay?.destroy();
+      this.calibrationOverlay = null;
       this.stopPreview();
     });
     void this.loadDaily();
@@ -363,8 +368,25 @@ export class MainMenu extends Scene {
     }
   }
 
+  private openCalibrationWizard(): void {
+    if (!this.audio) return;
+    this.audio.playUiClick(680);
+    this.calibrationOverlay?.destroy();
+    this.calibrationOverlay = new CalibrationOverlay(this, this.audio, {
+      onOffsetUpdated: () => {
+        // Keep footer readout synced after closing
+      },
+      onClose: () => {
+        this.calibrationOverlay = null;
+        if (this.scene.isActive()) this.render();
+      },
+    });
+  }
+
   private render(): void {
     this.stopPreview();
+    this.calibrationOverlay?.destroy();
+    this.calibrationOverlay = null;
     this.layout?.destroy(true);
     const { width, height } = this.scale;
     this.cameras.resize(width, height);
@@ -832,7 +854,7 @@ export class MainMenu extends Scene {
     // Utility & Privacy Footer
     const utilityY = height - (compact ? 36 : 38);
     const support = this.add
-      .text(width * 0.3, utilityY, 'CONTACT SUPPORT', {
+      .text(width * 0.2, utilityY, 'CONTACT SUPPORT', {
         fontFamily: FONT_MONO,
         fontSize: compact ? '8px' : '10px',
         color: colorHex(COLORS.cyan),
@@ -842,9 +864,25 @@ export class MainMenu extends Scene {
       .setInteractive({ useHandCursor: true })
       .on('pointerup', () => this.contactSupport());
 
+    const calibrateLink = this.add
+      .text(
+        width * 0.5,
+        utilityY,
+        `AUDIO SYNC (${formatOffsetMs(appState.settings.audioOffsetMs).toUpperCase()})`,
+        {
+          fontFamily: FONT_MONO,
+          fontSize: compact ? '8px' : '10px',
+          color: colorHex(COLORS.highlight),
+          resolution: TEXT_RESOLUTION,
+        }
+      )
+      .setOrigin(0.5)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerup', () => this.openCalibrationWizard());
+
     const deleteData = this.add
       .text(
-        width * 0.7,
+        width * 0.8,
         utilityY,
         this.deleteConfirmation ? 'CONFIRM DELETE DATA' : 'DELETE MY DATA',
         {
@@ -885,6 +923,7 @@ export class MainMenu extends Scene {
       ghostButton,
       creatorButton,
       support,
+      calibrateLink,
       deleteData,
       footer,
     ]);

@@ -23,9 +23,11 @@ import {
   scorePhrase,
   summarizeRun,
 } from '../../shared/rhythm';
+import { CalibrationOverlay } from '../CalibrationOverlay';
 import { CrewPerformer } from '../CrewPerformer';
 import { RhythmTrack } from '../RhythmTrack';
 import { RhythmAudio } from '../audio/RhythmAudio';
+import { formatOffsetMs } from '../audioCalibration';
 import {
   type PhrasePhase,
   type TimingHint,
@@ -135,6 +137,7 @@ export class Game extends Phaser.Scene {
   // Pause modal
   private paused = false;
   private pauseOverlay: Phaser.GameObjects.Container | null = null;
+  private calibrationOverlay: CalibrationOverlay | null = null;
 
   // Input state
   private lowPressed = false;
@@ -1272,6 +1275,8 @@ export class Game extends Phaser.Scene {
 
   private resumeFromPause(): void {
     this.paused = false;
+    this.calibrationOverlay?.destroy();
+    this.calibrationOverlay = null;
     this.pauseOverlay?.destroy(true);
     this.pauseOverlay = null;
     this.timeline?.stop();
@@ -1291,7 +1296,7 @@ export class Game extends Phaser.Scene {
       .setInteractive();
 
     const panelW = Math.min(width - 36, 400);
-    const panelH = 340;
+    const panelH = 396;
     const panel = this.add.graphics().setPosition(width / 2, height / 2);
     drawChamferedRect(
       panel,
@@ -1306,7 +1311,7 @@ export class Game extends Phaser.Scene {
     );
 
     const title = this.add
-      .text(width / 2, height / 2 - 128, 'PAUSED', {
+      .text(width / 2, height / 2 - 154, 'PAUSED', {
         fontFamily: FONT_DISPLAY,
         fontSize: '44px',
         fontStyle: '600',
@@ -1320,7 +1325,7 @@ export class Game extends Phaser.Scene {
     const resumeBtn = createArcadeButton(
       this,
       width / 2,
-      height / 2 - 66,
+      height / 2 - 92,
       'Resume Phrase',
       () => this.resumeFromPause(),
       { width: btnW, height: 46, fontSize: 14, accent: COLORS.cyan }
@@ -1329,7 +1334,7 @@ export class Game extends Phaser.Scene {
     const soundBtn = createArcadeButton(
       this,
       width / 2,
-      height / 2 - 10,
+      height / 2 - 36,
       appState.settings.soundEnabled ? 'Sound: ON' : 'Sound: MUTED',
       () => {
         const enabled = appState.toggleSound();
@@ -1346,12 +1351,12 @@ export class Game extends Phaser.Scene {
     );
 
     // Audio latency calibration row
-    const offsetY = height / 2 + 44;
+    const offsetY = height / 2 + 18;
     const offsetLabel = this.add
       .text(
         width / 2,
         offsetY,
-        `AUDIO OFFSET: ${appState.settings.audioOffsetMs >= 0 ? '+' : ''}${appState.settings.audioOffsetMs}ms`,
+        `AUDIO OFFSET: ${formatOffsetMs(appState.settings.audioOffsetMs)}`,
         {
           fontFamily: FONT_MONO,
           fontSize: '11px',
@@ -1385,10 +1390,36 @@ export class Game extends Phaser.Scene {
       { width: 58, height: 34, fontSize: 11, accent: COLORS.muted, secondary: true }
     );
 
+    const calibrateBtn = createArcadeButton(
+      this,
+      width / 2,
+      height / 2 + 68,
+      'Tap-to-Calibrate Sync',
+      () => {
+        this.calibrationOverlay?.destroy();
+        this.calibrationOverlay = new CalibrationOverlay(this, this.audio, {
+          onOffsetUpdated: () => {
+            if (this.paused) this.renderPauseOverlay();
+          },
+          onClose: () => {
+            this.calibrationOverlay = null;
+            if (this.paused) this.renderPauseOverlay();
+          },
+        });
+      },
+      {
+        width: btnW,
+        height: 40,
+        fontSize: 12,
+        accent: COLORS.highlight,
+        secondary: true,
+      }
+    );
+
     const restartBtn = createArcadeButton(
       this,
       width / 2 - (compact ? 64 : 74),
-      height / 2 + 110,
+      height / 2 + 136,
       'Restart',
       () => {
         this.paused = false;
@@ -1406,7 +1437,7 @@ export class Game extends Phaser.Scene {
     const quitBtn = createArcadeButton(
       this,
       width / 2 + (compact ? 64 : 74),
-      height / 2 + 110,
+      height / 2 + 136,
       'Quit',
       () => {
         this.paused = false;
@@ -1430,6 +1461,7 @@ export class Game extends Phaser.Scene {
       offsetLabel,
       minusBtn,
       plusBtn,
+      calibrateBtn,
       restartBtn,
       quitBtn,
     ]);
@@ -1705,6 +1737,7 @@ export class Game extends Phaser.Scene {
     this.drawLifeBar(this.displayedLife);
     this.drawEqualizer();
     if (this.paused) this.renderPauseOverlay();
+    this.calibrationOverlay?.render();
   }
 
   private layoutPad(pad: PadView, x: number, y: number, radius: number): void {
@@ -1769,6 +1802,8 @@ export class Game extends Phaser.Scene {
     this.transitionTimer?.remove(false);
     this.transitionTimer = null;
     this.audio.cancelScheduled();
+    this.calibrationOverlay?.destroy();
+    this.calibrationOverlay = null;
     this.track.destroy();
     this.performer.destroy();
     this.game.loop.setFPSLimit(30);
