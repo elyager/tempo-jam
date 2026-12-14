@@ -5,6 +5,7 @@ import type {
   BootstrapResponse,
   DailyConfig,
   DeletePlayerDataResponse,
+  GhostRunSummary,
   LeaderboardEntry,
   PhraseLog,
   RivalState,
@@ -13,18 +14,30 @@ import type {
   StartRunResponse,
   StreakState,
   SubmitRunResponse,
+  WeeklyLeaderboardSummary,
 } from '../shared/api';
-import { GENRES, GENRE_ORDER, getDailyConfig, replayRun } from '../shared/rhythm';
+import {
+  GENRES,
+  GENRE_ORDER,
+  getDailyConfig,
+  isoWeekKey,
+  replayRunWithTrace,
+} from '../shared/rhythm';
 import { findOrCreateContextScoreThread } from './core/post';
 import {
   RETENTION_SECONDS,
   attemptsKey,
+  ghostsKey,
   joinedKey,
   leaderboardKey,
   namesKey,
   playerPostsKey,
+  playerWeeksKey,
   postMetadataKey,
   streakKey,
+  weeklyLeaderboardKey,
+  weeklyNamesKey,
+  weeklyUserDaysKey,
 } from './core/keys';
 
 type UserIdentity = {
@@ -45,6 +58,7 @@ export type TempoStore = {
   zAdd: (key: string, member: SortedEntry) => Promise<number>;
   zRem: (key: string, members: string[]) => Promise<number>;
   zScore: (key: string, member: string) => Promise<number | undefined>;
+  zIncrBy?: (key: string, member: string, value: number) => Promise<number>;
   zRange: (
     key: string,
     start: number,
@@ -56,6 +70,7 @@ export type TempoStore = {
   hSet: (key: string, values: Record<string, string>) => Promise<number>;
   hDel: (key: string, fields: string[]) => Promise<number>;
   hMGet: (key: string, fields: string[]) => Promise<(string | null)[]>;
+  hGetAll?: (key: string) => Promise<Record<string, string>>;
   hGet?: (key: string, field: string) => Promise<string | undefined>;
   hSetNX?: (
     key: string,
@@ -128,10 +143,21 @@ const storedRunSchema = z.object({
 });
 
 const storedPostSchema = z.object({
+  kind: z.enum(['daily', 'custom']).default('daily'),
   postId: z.string(),
   daily: dailyConfigSchema,
   createdAt: z.number(),
   scoreCommentId: z.string().nullable(),
+});
+
+const ghostRunSchema = z.object({
+  username: z.string(),
+  score: z.number(),
+  accuracy: z.number(),
+  maxCombo: z.number(),
+  phrasesCleared: z.number().int().nonnegative(),
+  phraseScores: z.array(z.number()),
+  logs: z.array(phraseLogSchema),
 });
 
 const storedStreakSchema = z.object({
@@ -152,17 +178,6 @@ function parseStoredRun(value: string): StoredRun {
 
 function dateFromKey(dateKey: string): Date {
   return new Date(`${dateKey}T00:00:00.000Z`);
-}
-
-function isoWeekKey(date: Date): string {
-  const day = date.getUTCDay() || 7;
-  const thursday = new Date(date);
-  thursday.setUTCDate(thursday.getUTCDate() + 4 - day);
-  const yearStart = new Date(Date.UTC(thursday.getUTCFullYear(), 0, 1));
-  const week = Math.ceil(
-    ((thursday.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7
-  );
-  return `${thursday.getUTCFullYear()}-W${week.toString().padStart(2, '0')}`;
 }
 
 function emptyStoredStreak(): StoredStreak {
@@ -269,6 +284,129 @@ async function rememberPlayerPost(
   await store.expire(playerPostsKey(userId), RETENTION_SECONDS);
 }
 
+async function getPlayerWeeks(
+  store: TempoStore,
+  userId: string
+): Promise<string[]> {
+  const stored = await store.get(playerWeeksKey(userId));
+  if (!stored) return [];
+  const parsed: unknown = JSON.parse(stored);
+  return z.array(z.string()).max(16).parse(parsed);
+}
+
+async function rememberPlayerWeek(
+  store: TempoStore,
+  userId: string,
+  weekKey: string
+): Promise<void> {
+  const existing = await getPlayerWeeks(store, userId);
+  const next = [...existing.filter((value) => value !== weekKey), weekKey].slice(
+    -16
+  );
+  await store.set(playerWeeksKey(userId), JSON.stringify(next));
+  await store.expire(playerWeeksKey(userId), RETENTION_SECONDS);
+}
+
+async function incrementSortedScore(
+  store: TempoStore,
+  key: string,
+  member: string,
+  delta: number
+): Promise<void> {
+  if (store.zIncrBy) {
+    await store.zIncrBy(key, member, delta);
+    return;
+  }
+  const previous = (await store.zScore(key, member)) ?? 0;
+  await store.zAdd(key, { member, score: previous + delta });
+}
+
+async function claimWeeklyDay(
+  store: TempoStore,
+  weekKey: string,
+  userId: string,
+  dateKey: string,
+  score: number
+): Promise<boolean> {
+  const key = weeklyUserDaysKey(weekKey, userId);
+  if (store.hSetNX) {
+    return (await store.hSetNX(key, dateKey, score.toString())) === 1;
+  }
+  if (store.hGet) {
+    const existing = await store.hGet(key, dateKey);
+    if (existing !== undefined) return false;
+  } else {
+    const values = await store.hMGet(key, [dateKey]);
+    if (values[0] !== null && values[0] !== undefined) return false;
+  }
+  await store.hSet(key, { [dateKey]: score.toString() });
+  return true;
+}
+
+async function recordWeeklyScore(
+  store: TempoStore,
+  userId: string,
+  username: string,
+  dateKey: string,
+  score: number
+): Promise<void> {
+  const weekKey = isoWeekKey(dateFromKey(dateKey));
+  const claimed = await claimWeeklyDay(store, weekKey, userId, dateKey, score);
+  if (!claimed) return;
+
+  const boardKey = weeklyLeaderboardKey(weekKey);
+  const namesHashKey = weeklyNamesKey(weekKey);
+  const daysKey = weeklyUserDaysKey(weekKey, userId);
+  await Promise.all([
+    incrementSortedScore(store, boardKey, userId, score),
+    store.hSet(namesHashKey, { [userId]: username }),
+  ]);
+  await Promise.all([
+    store.expire(boardKey, RETENTION_SECONDS),
+    store.expire(namesHashKey, RETENTION_SECONDS),
+    store.expire(daysKey, RETENTION_SECONDS),
+    rememberPlayerWeek(store, userId, weekKey),
+  ]);
+}
+
+async function getWeeklyLeaderboardSummary(
+  store: TempoStore,
+  weekKey: string,
+  userId: string | null
+): Promise<WeeklyLeaderboardSummary> {
+  const boardKey = weeklyLeaderboardKey(weekKey);
+  const namesHashKey = weeklyNamesKey(weekKey);
+  const [participantCount, entries, playerScore, ascendingRank] =
+    await Promise.all([
+      store.zCard(boardKey),
+      store.zRange(boardKey, 0, 9, true),
+      userId ? store.zScore(boardKey, userId) : Promise.resolve(undefined),
+      userId ? store.zRank(boardKey, userId) : Promise.resolve(undefined),
+    ]);
+  const names =
+    entries.length > 0
+      ? await store.hMGet(
+          namesHashKey,
+          entries.map((entry) => entry.member)
+        )
+      : [];
+  const leaderboard: LeaderboardEntry[] = entries.map((entry, index) => ({
+    rank: index + 1,
+    username: names[index] ?? 'drummer',
+    score: entry.score,
+    isCurrentUser: entry.member === userId,
+  }));
+  const playerRank =
+    ascendingRank !== undefined ? participantCount - ascendingRank : null;
+  return {
+    weekKey,
+    leaderboard,
+    playerScore: playerScore ?? 0,
+    playerRank,
+    participantCount,
+  };
+}
+
 async function getDailyForPost(
   services: TempoServices,
   postId: string
@@ -338,16 +476,91 @@ async function leaderboardEntries(
     stop,
     true
   );
-  const names = await store.hMGet(
-    namesKey(postId),
-    entries.map((entry) => entry.member)
-  );
+  if (entries.length === 0) return [];
+  const members = entries.map((entry) => entry.member);
+  const [names, ghostEntries] = await Promise.all([
+    store.hMGet(namesKey(postId), members),
+    store.hMGet(ghostsKey(postId), members),
+  ]);
   return entries.map((entry, index) => ({
     rank: start + index + 1,
     username: names[index] ?? 'drummer',
     score: entry.score,
     isCurrentUser: entry.member === currentUserId,
+    hasGhost: ghostEntries[index] !== null && ghostEntries[index] !== undefined,
   }));
+}
+
+async function resolveGhostRun(
+  store: TempoStore,
+  postId: string,
+  currentUserId: string | null,
+  requestedUsername?: string
+): Promise<GhostRunSummary | null> {
+  const ghostHashKey = ghostsKey(postId);
+  const normalizedTarget = requestedUsername
+    ? requestedUsername.replace(/^u\//i, '').trim().toLowerCase()
+    : '';
+
+  if (normalizedTarget.length > 0) {
+    let targetUserId: string | null = null;
+    if (store.hGetAll) {
+      const allNames = await store.hGetAll(namesKey(postId));
+      const matched = Object.entries(allNames).find(
+        ([_memberId, name]) => name.toLowerCase() === normalizedTarget
+      );
+      if (matched) targetUserId = matched[0];
+    } else {
+      const topEntries = await store.zRange(leaderboardKey(postId), 0, 49, true);
+      const members = topEntries.map((entry) => entry.member);
+      const names =
+        members.length > 0 ? await store.hMGet(namesKey(postId), members) : [];
+      const idx = names.findIndex(
+        (name) => name?.toLowerCase() === normalizedTarget
+      );
+      if (idx >= 0) targetUserId = members[idx] ?? null;
+    }
+    if (!targetUserId) return null;
+    const raw = store.hGet
+      ? await store.hGet(ghostHashKey, targetUserId)
+      : (await store.hMGet(ghostHashKey, [targetUserId]))[0];
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return ghostRunSchema.parse(parsed);
+  }
+
+  // Auto-pick rival or highest-ranked player with a stored ghost run
+  const candidates: string[] = [];
+  if (currentUserId) {
+    const comp = await competitionState(store, postId, currentUserId);
+    if (comp.playerRank !== null && comp.playerRank > 1) {
+      const rivalEntry = await store.zRange(
+        leaderboardKey(postId),
+        comp.playerRank - 2,
+        comp.playerRank - 2,
+        true
+      );
+      if (rivalEntry[0]) candidates.push(rivalEntry[0].member);
+    }
+  }
+  const topEntries = await store.zRange(leaderboardKey(postId), 0, 19, true);
+  topEntries.forEach((entry) => {
+    if (entry.member !== currentUserId && !candidates.includes(entry.member)) {
+      candidates.push(entry.member);
+    }
+  });
+  if (currentUserId && !candidates.includes(currentUserId)) {
+    candidates.push(currentUserId);
+  }
+  if (candidates.length === 0) return null;
+
+  const ghostPayloads = await store.hMGet(ghostHashKey, candidates);
+  const firstRaw = ghostPayloads.find(
+    (item): item is string => typeof item === 'string' && item.length > 0
+  );
+  if (!firstRaw) return null;
+  const parsed: unknown = JSON.parse(firstRaw);
+  return ghostRunSchema.parse(parsed);
 }
 
 async function competitionState(
@@ -445,24 +658,38 @@ export function createTempoRouter(services: TempoServices) {
         const postId = currentPostId(services);
         const daily = await getDailyForPost(services, postId);
         const user = services.getUser();
-        const [playerBest, playerHasRanked, top, competition, storedStreak, joined] =
-          await Promise.all([
+        const [
+          playerBest,
+          playerHasRanked,
+          top,
+          competition,
+          storedStreak,
+          joined,
+          weekly,
+        ] = await Promise.all([
+          user.id
+            ? services.store.zScore(leaderboardKey(postId), user.id)
+            : Promise.resolve(undefined),
+          hasRanked(services.store, postId, user.id),
+          leaderboardEntries(services.store, postId, user.id, 0, 9),
+          competitionState(services.store, postId, user.id),
+          getStoredStreak(services.store, user.id),
+          user.id
+            ? services.store.get(joinedKey(user.id))
+            : Promise.resolve(undefined),
+          getWeeklyLeaderboardSummary(
+            services.store,
+            isoWeekKey(services.now()),
             user.id
-              ? services.store.zScore(leaderboardKey(postId), user.id)
-              : Promise.resolve(undefined),
-            hasRanked(services.store, postId, user.id),
-            leaderboardEntries(services.store, postId, user.id, 0, 9),
-            competitionState(services.store, postId, user.id),
-            getStoredStreak(services.store, user.id),
-            user.id
-              ? services.store.get(joinedKey(user.id))
-              : Promise.resolve(undefined),
-          ]);
+          ),
+        ]);
         return {
           postId,
           subredditName: services.getSubredditName?.() ?? 'tempo_jam',
           username: user.username,
-          ranked: user.id !== null && daily.dateKey === getDailyConfig(services.now()).dateKey,
+          ranked:
+            user.id !== null &&
+            daily.dateKey === getDailyConfig(services.now()).dateKey,
           daily,
           hasRanked: playerHasRanked,
           playerBest: playerBest ?? 0,
@@ -474,6 +701,7 @@ export function createTempoRouter(services: TempoServices) {
           percentile: competition.percentile,
           streak: publicStreak(storedStreak, services.now()),
           joined: joined === '1',
+          weekly,
         };
       }),
     }),
@@ -560,7 +788,10 @@ export function createTempoRouter(services: TempoServices) {
           }
 
           const logs: PhraseLog[] = input.logs;
-          const result = replayRun(storedRun.daily, logs);
+          const { result, phraseScores } = replayRunWithTrace(
+            storedRun.daily,
+            logs
+          );
           if (result.life > 0) {
             throw new TRPCError({
               code: 'BAD_REQUEST',
@@ -575,13 +806,26 @@ export function createTempoRouter(services: TempoServices) {
             result.score
           );
           if (accepted) {
+            const username = user.username ?? 'drummer';
+            const ghostRun: GhostRunSummary = {
+              username,
+              score: result.score,
+              accuracy: result.accuracy,
+              maxCombo: result.maxCombo,
+              phrasesCleared: result.phrasesCleared,
+              phraseScores,
+              logs,
+            };
             await Promise.all([
               services.store.zAdd(leaderboardKey(storedRun.postId), {
                 member: user.id,
                 score: result.score,
               }),
               services.store.hSet(namesKey(storedRun.postId), {
-                [user.id]: user.username ?? 'drummer',
+                [user.id]: username,
+              }),
+              services.store.hSet(ghostsKey(storedRun.postId), {
+                [user.id]: JSON.stringify(ghostRun),
               }),
             ]);
             await Promise.all([
@@ -597,15 +841,26 @@ export function createTempoRouter(services: TempoServices) {
                 attemptsKey(storedRun.postId),
                 RETENTION_SECONDS
               ),
+              services.store.expire(
+                ghostsKey(storedRun.postId),
+                RETENTION_SECONDS
+              ),
               rememberPlayerPost(
                 services.store,
                 user.id,
                 storedRun.postId
               ),
+              recordWeeklyScore(
+                services.store,
+                user.id,
+                username,
+                storedRun.daily.dateKey,
+                result.score
+              ),
             ]);
           }
 
-          const [competition, streak, savedScore] = await Promise.all([
+          const [competition, streak, savedScore, weekly] = await Promise.all([
             competitionState(services.store, storedRun.postId, user.id),
             accepted
               ? recordStreak(
@@ -618,6 +873,11 @@ export function createTempoRouter(services: TempoServices) {
                   publicStreak(stored, services.now())
                 ),
             services.store.zScore(leaderboardKey(storedRun.postId), user.id),
+            getWeeklyLeaderboardSummary(
+              services.store,
+              isoWeekKey(dateFromKey(storedRun.daily.dateKey)),
+              user.id
+            ),
           ]);
           return {
             accepted,
@@ -631,18 +891,55 @@ export function createTempoRouter(services: TempoServices) {
             enteredAtRank: accepted ? competition.playerRank : null,
             streak,
             result,
+            weekly,
           };
         }),
       leaderboard: publicProcedure.query(async () => {
         const postId = currentPostId(services);
         const user = services.getUser();
         const daily = await getDailyForPost(services, postId);
-        const [competition, leaderboard] = await Promise.all([
+        const [competition, leaderboard, weekly] = await Promise.all([
           competitionState(services.store, postId, user.id),
           leaderboardEntries(services.store, postId, user.id, 0, 9),
+          getWeeklyLeaderboardSummary(
+            services.store,
+            isoWeekKey(services.now()),
+            user.id
+          ),
         ]);
-        return { daily, leaderboard, ...competition };
+        return { daily, leaderboard, weekly, ...competition };
       }),
+      weeklyLeaderboard: publicProcedure.query(
+        async (): Promise<WeeklyLeaderboardSummary> => {
+          const user = services.getUser();
+          return getWeeklyLeaderboardSummary(
+            services.store,
+            isoWeekKey(services.now()),
+            user.id
+          );
+        }
+      ),
+      getGhost: publicProcedure
+        .input(
+          z
+            .object({
+              username: z.string().trim().max(64).optional(),
+            })
+            .optional()
+        )
+        .query(
+          async ({ input }): Promise<{ ghost: GhostRunSummary | null }> => {
+            const postId = currentPostId(services);
+            const user = services.getUser();
+            const ghost = await resolveGhostRun(
+              services.store,
+              postId,
+              user.id,
+              input?.username
+            );
+            return { ghost };
+          }
+        ),
     }),
     social: t.router({
       scoreCommentPreview: publicProcedure.query(
@@ -730,9 +1027,15 @@ export function createTempoRouter(services: TempoServices) {
           }
           const userId = user.id;
 
-          const indexedPosts = await getPlayerPosts(services.store, userId);
+          const [indexedPosts, indexedWeeks] = await Promise.all([
+            getPlayerPosts(services.store, userId),
+            getPlayerWeeks(services.store, userId),
+          ]);
           const postIds = [
             ...new Set([...indexedPosts, currentPostId(services)]),
+          ];
+          const weekKeys = [
+            ...new Set([...indexedWeeks, isoWeekKey(services.now())]),
           ];
           const removed = await Promise.all(
             postIds.map(async (postId) => {
@@ -743,14 +1046,21 @@ export function createTempoRouter(services: TempoServices) {
               await Promise.all([
                 services.store.hDel(namesKey(postId), [userId]),
                 services.store.hDel(attemptsKey(postId), [userId]),
+                services.store.hDel(ghostsKey(postId), [userId]),
               ]);
               return removedScores;
             })
           );
           await Promise.all([
+            ...weekKeys.flatMap((weekKey) => [
+              services.store.zRem(weeklyLeaderboardKey(weekKey), [userId]),
+              services.store.hDel(weeklyNamesKey(weekKey), [userId]),
+              services.store.del(weeklyUserDaysKey(weekKey, userId)),
+            ]),
             services.store.del(streakKey(userId)),
             services.store.del(joinedKey(userId)),
             services.store.del(playerPostsKey(userId)),
+            services.store.del(playerWeeksKey(userId)),
           ]);
 
           return {
@@ -777,6 +1087,7 @@ const liveStore: TempoStore = {
   zAdd: (key, member) => redis.zAdd(key, member),
   zRem: (key, members) => redis.zRem(key, members),
   zScore: (key, member) => redis.zScore(key, member),
+  zIncrBy: (key, member, value) => redis.zIncrBy(key, member, value),
   zRange: (key, start, stop, reverse) =>
     redis.zRange(key, start, stop, { by: 'rank', reverse }),
   zCard: (key) => redis.zCard(key),
@@ -784,6 +1095,7 @@ const liveStore: TempoStore = {
   hSet: (key, values) => redis.hSet(key, values),
   hDel: (key, fields) => redis.hDel(key, fields),
   hMGet: (key, fields) => redis.hMGet(key, fields),
+  hGetAll: (key) => redis.hGetAll(key),
   hGet: (key, field) => redis.hGet(key, field),
   hSetNX: (key, field, value) => redis.hSetNX(key, field, value),
 };

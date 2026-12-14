@@ -13,8 +13,10 @@ import {
   getDailyConfig,
   getDemoChallenge,
   getPatternCatalog,
+  isoWeekKey,
   mascotFrameNeedsCrop,
   replayRun,
+  replayRunWithTrace,
   scorePhrase,
 } from './rhythm';
 
@@ -167,5 +169,16 @@ describe('scoring', () => {
     const result = replayRun(daily, logs);
     expect(result.life).toBe(0);
     expect(result.phrasesCleared).toBeLessThan(20);
+
+    const trace = replayRunWithTrace(daily, logs);
+    expect(trace.result).toEqual(result);
+    expect(trace.phraseScores).toHaveLength(result.phrasesCleared);
+    expect(trace.phraseScores.at(-1)).toBe(result.score);
+  });
+
+  it('computes consistent ISO week keys', () => {
+    expect(isoWeekKey(new Date('2026-07-15T12:00:00Z'))).toBe('2026-W29');
+    expect(isoWeekKey(new Date('2026-07-19T23:59:59Z'))).toBe('2026-W29');
+    expect(isoWeekKey(new Date('2026-07-20T00:00:00Z'))).toBe('2026-W30');
   });
 });

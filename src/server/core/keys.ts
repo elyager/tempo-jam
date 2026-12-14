@@ -35,3 +35,23 @@ export function joinedKey(userId: string): string {
 export function playerPostsKey(userId: string): string {
   return `tempojam:player-posts:v1:${userId}`;
 }
+
+export function ghostsKey(postId: string): string {
+  return `tempojam:ghosts:v1:${postId}`;
+}
+
+export function weeklyLeaderboardKey(weekKey: string): string {
+  return `tempojam:weekly-leaderboard:v1:${weekKey}`;
+}
+
+export function weeklyNamesKey(weekKey: string): string {
+  return `tempojam:weekly-names:v1:${weekKey}`;
+}
+
+export function weeklyUserDaysKey(weekKey: string, userId: string): string {
+  return `tempojam:weekly-days:v1:${weekKey}:${userId}`;
+}
+
+export function playerWeeksKey(userId: string): string {
+  return `tempojam:player-weeks:v1:${userId}`;
+}

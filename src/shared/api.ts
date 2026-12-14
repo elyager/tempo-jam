@@ -93,6 +93,25 @@ export type LeaderboardEntry = {
   username: string;
   score: number;
   isCurrentUser: boolean;
+  hasGhost?: boolean;
+};
+
+export type WeeklyLeaderboardSummary = {
+  weekKey: string;
+  leaderboard: LeaderboardEntry[];
+  playerScore: number;
+  playerRank: number | null;
+  participantCount: number;
+};
+
+export type GhostRunSummary = {
+  username: string;
+  score: number;
+  accuracy: number;
+  maxCombo: number;
+  phrasesCleared: number;
+  phraseScores: number[];
+  logs: PhraseLog[];
 };
 
 export type RivalState = {
@@ -125,6 +144,7 @@ export type BootstrapResponse = {
   percentile: number | null;
   streak: StreakState;
   joined: boolean;
+  weekly: WeeklyLeaderboardSummary;
 };
 
 export type StartRunResponse = {
@@ -147,6 +167,7 @@ export type SubmitRunResponse = {
   enteredAtRank: number | null;
   streak: StreakState;
   result: RunResult;
+  weekly: WeeklyLeaderboardSummary;
 };
 
 export type ScoreCommentPreviewResponse = {

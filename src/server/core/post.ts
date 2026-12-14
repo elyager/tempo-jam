@@ -4,7 +4,11 @@ import type { DailyConfig } from '../../shared/api';
 import { GENRES, GENRE_ORDER, getDailyConfig } from '../../shared/rhythm';
 import {
   RETENTION_SECONDS,
+  attemptsKey,
   dailyPostKey,
+  ghostsKey,
+  leaderboardKey,
+  namesKey,
   postMetadataKey,
 } from './keys';
 
@@ -19,6 +23,7 @@ const dailyConfigSchema = z.object({
 });
 
 const dailyPostMetadataSchema = z.object({
+  kind: z.enum(['daily', 'custom']).default('daily'),
   postId: z.string(),
   daily: dailyConfigSchema,
   createdAt: z.number(),
@@ -59,6 +64,7 @@ export async function ensureContextPostMetadata(
   if (existing) return existing;
 
   const metadata: DailyPostMetadata = {
+    kind: 'daily',
     postId,
     daily: getDailyConfig(now),
     createdAt: now.getTime(),
@@ -177,6 +183,7 @@ export async function createDailyPost(
     }
 
     const metadata: DailyPostMetadata = {
+      kind: 'daily',
       postId: post.id,
       daily,
       createdAt: post.createdAt.getTime(),
@@ -204,4 +211,41 @@ export async function initializeCurrentPostScoreThread(): Promise<void> {
 
 export function dailyPostConfig(metadata: DailyPostMetadata): DailyConfig {
   return metadata.daily;
+}
+
+type PostDeleteStore = {
+  get: (key: string) => Promise<string | undefined>;
+  del: (key: string) => Promise<void>;
+};
+
+export async function cleanupDeletedPost(
+  store: PostDeleteStore,
+  postId: string
+): Promise<void> {
+  const stored = await store.get(postMetadataKey(postId));
+  let metadata: DailyPostMetadata | null = null;
+  if (stored) {
+    try {
+      const parsed: unknown = JSON.parse(stored);
+      metadata = dailyPostMetadataSchema.parse(parsed);
+    } catch {
+      metadata = null;
+    }
+  }
+
+  await Promise.all([
+    store.del(postMetadataKey(postId)),
+    store.del(leaderboardKey(postId)),
+    store.del(namesKey(postId)),
+    store.del(attemptsKey(postId)),
+    store.del(ghostsKey(postId)),
+  ]);
+
+  if (metadata && metadata.kind === 'daily') {
+    const key = dailyPostKey(metadata.daily.dateKey);
+    const mappedPostId = await store.get(key);
+    if (mappedPostId === postId) {
+      await store.del(key);
+    }
+  }
 }

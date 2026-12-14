@@ -273,16 +273,18 @@ export class Game extends Phaser.Scene {
       appState.startRun?.daily ?? appState.bootstrap?.daily ?? getDailyConfig();
     const demoChallenge = getDemoChallenge(this.options.demoIndex ?? 0);
     const seed =
-      this.options.mode === 'daily'
+      this.options.mode === 'daily' || this.options.mode === 'ghost'
         ? daily.seed
         : this.options.mode === 'demo'
           ? demoChallenge.seed
           : 17;
+    const usesDailyProgression =
+      this.options.mode === 'daily' || this.options.mode === 'ghost';
     this.pattern = createPhrase(
       this.options.genre,
       seed,
       this.phraseIndex,
-      this.options.mode === 'daily' ? undefined : this.options.tier,
+      usesDailyProgression ? undefined : this.options.tier,
       this.options.tempoScale
     );
     this.track.setPattern(this.pattern);
@@ -379,6 +381,24 @@ export class Game extends Phaser.Scene {
         run: () => this.telegraphPad(event.voice),
       });
     });
+
+    if (this.options.mode === 'ghost' && this.options.ghost) {
+      const ghostPhrase = this.options.ghost.logs.find(
+        (log) => log.phraseIndex === this.phraseIndex
+      );
+      ghostPhrase?.hits.forEach((hit) => {
+        if (hit.offsetMs < -120 || hit.offsetMs > responseMs + GOOD_WINDOW_MS) {
+          return;
+        }
+        events.push({
+          at: Math.max(
+            0,
+            audioLeadMs + demonstrateMs + countInMs + hit.offsetMs
+          ),
+          run: () => this.flashGhostPad(hit.voice),
+        });
+      });
+    }
 
     this.timeline = this.add.timeline(events);
     this.timeline.play();
@@ -574,6 +594,17 @@ export class Game extends Phaser.Scene {
     });
   }
 
+  private flashGhostPad(voice: DrumVoice): void {
+    if (this.phase !== 'respond' || prefersReducedMotion()) return;
+    const pad = voice === 'low' ? this.lowPad : this.highPad;
+    this.tweens.killTweensOf(pad.outer);
+    pad.outer.setStrokeStyle(3, COLORS.highlight, 1);
+    this.time.delayedCall(110, () => {
+      const accent = voice === 'low' ? COLORS.cyan : COLORS.magenta;
+      pad.outer.setStrokeStyle(3, accent, 0.95);
+    });
+  }
+
   private telegraphPad(voice: DrumVoice): void {
     if (this.phase !== 'respond' || prefersReducedMotion()) return;
     const pad = voice === 'low' ? this.lowPad : this.highPad;
@@ -722,11 +753,13 @@ export class Game extends Phaser.Scene {
       phraseIndex: this.phraseIndex,
       hits: [...this.phraseHits],
     });
+    const isLifeMode =
+      this.options.mode === 'daily' || this.options.mode === 'ghost';
     this.result = scorePhrase(
       this.pattern,
       this.phraseHits,
       this.result,
-      this.options.mode !== 'daily'
+      !isLifeMode
     );
     this.liveCombo = this.result.combo;
     this.updateComboVisuals();
@@ -760,7 +793,7 @@ export class Game extends Phaser.Scene {
     }
 
     const runComplete =
-      (this.options.mode === 'daily' && this.result.life <= 0) ||
+      (isLifeMode && this.result.life <= 0) ||
       this.options.mode === 'demo' ||
       (this.options.mode === 'practice' &&
         this.phraseIndex + 1 >= PRACTICE_PHRASES);
@@ -792,6 +825,13 @@ export class Game extends Phaser.Scene {
         this.logs,
         result,
         this.options.genre,
+        this.perfectPhrases
+      );
+    } else if (this.options.mode === 'ghost' && this.options.ghost) {
+      appState.completeGhost(
+        result,
+        this.options.genre,
+        this.options.ghost,
         this.perfectPhrases
       );
     } else if (this.options.mode === 'practice') {
@@ -1419,14 +1459,29 @@ export class Game extends Phaser.Scene {
         ? `TOUR ${(this.options.demoIndex ?? 0) + 1}/${DEMO_CHALLENGES.length}`
         : this.options.mode === 'practice'
           ? `PRACTICE ${this.phraseIndex + 1}/${PRACTICE_PHRASES}`
-          : 'DAILY JAM';
+          : this.options.mode === 'ghost'
+            ? 'GHOST RACE'
+            : 'DAILY JAM';
     this.phraseText.setText(
       `PHRASE ${(this.phraseIndex + 1).toString().padStart(2, '0')} // ${this.pattern?.bpm ?? GENRES[this.options.genre].baseBpm} BPM // ${modeLabel}`
     );
 
-    // Rival / target tracker in Daily Jam
+    // Rival / Ghost pace tracker
+    const ghost = this.options.ghost;
     const rival = appState.bootstrap?.rival;
-    if (this.options.mode === 'daily' && rival) {
+    if (this.options.mode === 'ghost' && ghost) {
+      const ghostPace =
+        ghost.phraseScores[
+          Math.min(this.phraseIndex, Math.max(0, ghost.phraseScores.length - 1))
+        ] ?? ghost.score;
+      const diff = score - ghostPace;
+      this.rivalText
+        .setVisible(true)
+        .setText(
+          `GHOST u/${ghost.username}: ${diff >= 0 ? `+${diff.toLocaleString()} AHEAD` : `${diff.toLocaleString()} BEHIND`}`
+        )
+        .setColor(colorHex(diff >= 0 ? COLORS.success : COLORS.highlight));
+    } else if (this.options.mode === 'daily' && rival) {
       const remaining = rival.score - score;
       if (remaining > 0) {
         this.rivalText
@@ -1452,8 +1507,10 @@ export class Game extends Phaser.Scene {
     const compact = width < 700 || height < 640;
     const barWidth = Math.min(width * 0.34, 280);
     const y = compact ? 74 : 84;
+    const isLifeMode =
+      this.options.mode === 'daily' || this.options.mode === 'ghost';
     const lifeColor =
-      this.options.mode !== 'daily'
+      !isLifeMode
         ? COLORS.cyan
         : lifeValue > 50
           ? COLORS.success
@@ -1485,7 +1542,7 @@ export class Game extends Phaser.Scene {
     this.lifeText
       .setPosition(width / 2, y - 14)
       .setText(
-        this.options.mode !== 'daily'
+        !isLifeMode
           ? this.options.mode === 'demo'
             ? 'WORLD TOUR // NO-FAIL'
             : 'PRACTICE // NO-FAIL'
@@ -1495,7 +1552,7 @@ export class Game extends Phaser.Scene {
 
     // Lightweight low-life border pulse instead of WebGL vignette shader
     const dangerAlpha =
-      this.options.mode === 'daily' && lifeValue < 28
+      isLifeMode && lifeValue < 28
         ? Math.min(0.55, (28 - lifeValue) / 40)
         : 0;
     this.lowLifeBorder

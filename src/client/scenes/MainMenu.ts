@@ -1,6 +1,7 @@
 import { GameObjects, Geom, Scene } from 'phaser';
 import {
   navigateTo,
+  showForm,
   showLoginPrompt,
   showToast,
 } from '@devvit/web/client';
@@ -47,6 +48,7 @@ export class MainMenu extends Scene {
   private actionBusy = false;
   private deleteConfirmation = false;
   private practiceOpen = false;
+  private leaderboardTab: 'daily' | 'weekly' = 'daily';
   private selectedGenre: GenreId = 'reggae';
   private selectedTier: DifficultyTier = 1;
   private selectedTempo = 1;
@@ -137,6 +139,60 @@ export class MainMenu extends Scene {
     } finally {
       this.actionBusy = false;
       this.render();
+    }
+  }
+
+  private async startGhostRace(preferredUsername?: string): Promise<void> {
+    if (this.loading || this.actionBusy) return;
+    this.actionBusy = true;
+    try {
+      let targetUsername = preferredUsername;
+      if (targetUsername === undefined) {
+        const defaultTarget =
+          appState.bootstrap?.rival?.username ??
+          appState.bootstrap?.leaderboard.find(
+            (entry) => entry.hasGhost && !entry.isCurrentUser
+          )?.username ??
+          '';
+        const form = await showForm({
+          title: 'Race a Ghost Run',
+          description:
+            'Enter a player username from this post, or leave blank to race your rival / #1.',
+          fields: [
+            {
+              type: 'string',
+              name: 'username',
+              label: 'Opponent username (optional)',
+              defaultValue: defaultTarget,
+            },
+          ],
+          acceptLabel: 'Race Ghost',
+        });
+        if (form.action !== 'SUBMITTED') return;
+        targetUsername = form.values.username ?? '';
+      }
+
+      const ghost = await appState.loadGhost(
+        targetUsername.trim().length > 0 ? targetUsername.trim() : undefined
+      );
+      if (!ghost) {
+        showToast('No validated ghost run found on this post yet.');
+        return;
+      }
+      const daily = appState.bootstrap?.daily ?? getDailyConfig();
+      this.startSession({
+        mode: 'ghost',
+        genre: daily.genre,
+        tier: 1,
+        tempoScale: 1,
+        ghost,
+      });
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : 'Could not load ghost run.'
+      );
+    } finally {
+      this.actionBusy = false;
     }
   }
 
@@ -309,15 +365,20 @@ export class MainMenu extends Scene {
       })
       .setOrigin(0, 0.5);
 
-    // Right column: Mascot + Top 5 Leaderboard
+    // Right column: Mascot + Daily / Weekly Leaderboard
     const rightColX = width / 2 + panelWidth * 0.25;
-    const topEntries = (appState.bootstrap?.leaderboard ?? []).slice(0, 5);
+    const dailyEntries = (appState.bootstrap?.leaderboard ?? []).slice(0, 5);
+    const weekly = appState.bootstrap?.weekly;
+    const weeklyEntries = (weekly?.leaderboard ?? []).slice(0, 5);
+    const activeEntries =
+      this.leaderboardTab === 'weekly' ? weeklyEntries : dailyEntries;
+    const hasBoardContent = dailyEntries.length > 0 || weeklyEntries.length > 0;
 
-    const mascotSize = topEntries.length > 0
-      ? compact ? 104 : 132
+    const mascotSize = hasBoardContent
+      ? compact ? 96 : 122
       : compact ? 168 : 210;
-    const mascotY = topEntries.length > 0
-      ? panelTop + (compact ? 116 : 134)
+    const mascotY = hasBoardContent
+      ? panelTop + (compact ? 106 : 124)
       : panelY + panelHeight * 0.34;
 
     const mascotAura = this.add.circle(
@@ -351,41 +412,109 @@ export class MainMenu extends Scene {
       performer,
     ]);
 
-    if (topEntries.length > 0) {
-      const boardLeft = width / 2 + panelWidth * 0.06;
-      const boardHeader = this.add
-        .text(boardLeft, mascotY + 14, 'TOP 5 // THIS POST', {
+    if (hasBoardContent) {
+      const boardLeft = width / 2 + panelWidth * 0.05;
+      const tabY = mascotY + 14;
+      const dailyTabText = this.add
+        .text(boardLeft, tabY, 'TODAY', {
           fontFamily: FONT_MONO,
           fontSize: compact ? '8px' : '10px',
-          color: colorHex(COLORS.magenta),
-          letterSpacing: 1.4,
+          color: colorHex(
+            this.leaderboardTab === 'daily' ? COLORS.magenta : COLORS.muted
+          ),
+          letterSpacing: 1.2,
           resolution: TEXT_RESOLUTION,
         })
-        .setOrigin(0, 0.5);
+        .setOrigin(0, 0.5)
+        .setInteractive({ useHandCursor: true })
+        .on('pointerup', () => {
+          this.leaderboardTab = 'daily';
+          this.render();
+        });
 
-      const boardText = this.add
+      const weeklyTabText = this.add
         .text(
-          boardLeft,
-          mascotY + 28,
-          topEntries
-            .map((entry) => {
-              const name = entry.isCurrentUser
-                ? 'YOU'
-                : `u/${entry.username.slice(0, 12)}`;
-              return `${entry.rank.toString().padStart(2, '0')}  ${name.padEnd(14, ' ')} ${entry.score.toLocaleString()}`;
-            })
-            .join('\n'),
+          boardLeft + (compact ? 54 : 68),
+          tabY,
+          `WEEK ${weekly?.weekKey ? weekly.weekKey.slice(5) : ''}`,
           {
             fontFamily: FONT_MONO,
             fontSize: compact ? '8px' : '10px',
-            color: colorHex(COLORS.text),
-            lineSpacing: compact ? 4 : 6,
+            color: colorHex(
+              this.leaderboardTab === 'weekly' ? COLORS.cyan : COLORS.muted
+            ),
+            letterSpacing: 1.2,
             resolution: TEXT_RESOLUTION,
           }
         )
-        .setOrigin(0, 0);
+        .setOrigin(0, 0.5)
+        .setInteractive({ useHandCursor: true })
+        .on('pointerup', () => {
+          this.leaderboardTab = 'weekly';
+          this.render();
+        });
 
-      this.layout.add([boardHeader, boardText]);
+      this.layout.add([dailyTabText, weeklyTabText]);
+
+      if (activeEntries.length > 0) {
+        activeEntries.forEach((entry, idx) => {
+          if (!this.layout) return;
+          const rowY = tabY + (compact ? 18 : 22) + idx * (compact ? 14 : 18);
+          const name = entry.isCurrentUser
+            ? 'YOU'
+            : `u/${entry.username.slice(0, 11)}`;
+          const ghostTag =
+            this.leaderboardTab === 'daily' && entry.hasGhost ? ' ⚔' : '';
+          const rowText = this.add
+            .text(
+              boardLeft,
+              rowY,
+              `${entry.rank.toString().padStart(2, '0')}  ${name.padEnd(13, ' ')} ${entry.score.toLocaleString()}${ghostTag}`,
+              {
+                fontFamily: FONT_MONO,
+                fontSize: compact ? '8px' : '10px',
+                color: colorHex(
+                  entry.isCurrentUser ? COLORS.highlight : COLORS.text
+                ),
+                resolution: TEXT_RESOLUTION,
+              }
+            )
+            .setOrigin(0, 0.5);
+          if (this.leaderboardTab === 'daily' && entry.hasGhost) {
+            rowText
+              .setInteractive({ useHandCursor: true })
+              .on('pointerup', () => void this.startGhostRace(entry.username));
+          }
+          this.layout.add(rowText);
+        });
+      } else {
+        const emptyBoard = this.add
+          .text(boardLeft, tabY + 24, 'NO SCORES THIS WEEK YET', {
+            fontFamily: FONT_MONO,
+            fontSize: compact ? '8px' : '9px',
+            color: colorHex(COLORS.muted),
+            resolution: TEXT_RESOLUTION,
+          })
+          .setOrigin(0, 0.5);
+        this.layout.add(emptyBoard);
+      }
+
+      if (this.leaderboardTab === 'weekly' && weekly && weekly.playerRank !== null) {
+        const weeklySelf = this.add
+          .text(
+            boardLeft,
+            panelTop + panelHeight - (compact ? 18 : 22),
+            `YOUR WEEK: #${weekly.playerRank}/${weekly.participantCount} • ${weekly.playerScore.toLocaleString()} PTS`,
+            {
+              fontFamily: FONT_MONO,
+              fontSize: compact ? '8px' : '9px',
+              color: colorHex(COLORS.highlight),
+              resolution: TEXT_RESOLUTION,
+            }
+          )
+          .setOrigin(0, 0.5);
+        this.layout.add(weeklySelf);
+      }
     }
 
     // Action Buttons
@@ -436,17 +565,33 @@ export class MainMenu extends Scene {
       }
     );
 
+    const secondRowY = Math.min(height - 66, buttonY + (compact ? 54 : 60));
     const demoButton = createArcadeButton(
       this,
-      width / 2,
-      Math.min(height - 66, buttonY + (compact ? 54 : 60)),
-      `World Tour // ${DEMO_CHALLENGES.length} Grooves`,
+      width / 2 - buttonWidth * 0.53,
+      secondRowY,
+      `World Tour (${DEMO_CHALLENGES.length})`,
       () => this.startSession(createDemoSession(0)),
       {
-        width: Math.min(buttonWidth * 2.06, width - 32),
+        width: buttonWidth,
         height: compact ? 44 : 46,
-        fontSize: compact ? 12 : 14,
+        fontSize: compact ? 11 : 13,
         accent: COLORS.highlight,
+        secondary: true,
+      }
+    );
+
+    const ghostButton = createArcadeButton(
+      this,
+      width / 2 + buttonWidth * 0.53,
+      secondRowY,
+      '⚔ Race Ghost',
+      () => void this.startGhostRace(),
+      {
+        width: buttonWidth,
+        height: compact ? 44 : 46,
+        fontSize: compact ? 11 : 13,
+        accent: COLORS.success,
         secondary: true,
       }
     );
@@ -504,6 +649,7 @@ export class MainMenu extends Scene {
       dailyButton,
       practiceButton,
       demoButton,
+      ghostButton,
       support,
       deleteData,
       footer,

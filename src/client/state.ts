@@ -3,6 +3,7 @@ import type {
   DailyConfig,
   DifficultyTier,
   GenreId,
+  GhostRunSummary,
   LeaderboardEntry,
   PhraseLog,
   RunResult,
@@ -13,6 +14,7 @@ import {
   getDailyConfig,
   getDemoChallenge,
   isGenreId,
+  isoWeekKey,
 } from '../shared/rhythm';
 import { trpc } from './api';
 import {
@@ -21,7 +23,7 @@ import {
 } from './telemetry';
 import { gradeForAccuracy, type GradeRank } from './theme';
 
-export type GameMode = 'daily' | 'practice' | 'demo';
+export type GameMode = 'daily' | 'practice' | 'demo' | 'ghost';
 
 export type SessionOptions = {
   mode: GameMode;
@@ -29,6 +31,7 @@ export type SessionOptions = {
   tier: DifficultyTier;
   tempoScale: number;
   demoIndex?: number;
+  ghost?: GhostRunSummary;
 };
 
 export type GenreBestRecord = {
@@ -51,6 +54,7 @@ export type ResultsState = {
   submission: SubmitRunResponse | null;
   submissionError: string | null;
   demoIndex?: number;
+  ghost?: GhostRunSummary;
   perfectPhrases: number;
   isNewPersonalBest: boolean;
   newlyCompletedGoals: string[];
@@ -299,6 +303,13 @@ class AppState {
           freezeUsedThisWeek: false,
         },
         joined: false,
+        weekly: {
+          weekKey: isoWeekKey(),
+          leaderboard: [],
+          playerScore: 0,
+          playerRank: null,
+          participantCount: 0,
+        },
       };
       this.bootstrap = fallback;
       this.bootstrapError =
@@ -436,6 +447,7 @@ class AppState {
           this.bootstrap.rival = submission.rival;
           this.bootstrap.percentile = submission.percentile;
           this.bootstrap.streak = submission.streak;
+          this.bootstrap.weekly = submission.weekly;
         }
       } catch (error) {
         submissionError =
@@ -518,6 +530,13 @@ class AppState {
     return response.message;
   }
 
+  async loadGhost(username?: string): Promise<GhostRunSummary | null> {
+    const response = await trpc.daily.getGhost.query(
+      username ? { username } : undefined
+    );
+    return response.ghost;
+  }
+
   completePractice(
     result: RunResult,
     genre: GenreId,
@@ -550,6 +569,26 @@ class AppState {
       submission: null,
       submissionError: null,
       demoIndex,
+      perfectPhrases,
+      ...progressUpdate,
+    };
+    return this.results;
+  }
+
+  completeGhost(
+    result: RunResult,
+    genre: GenreId,
+    ghost: GhostRunSummary,
+    perfectPhrases = 0
+  ): ResultsState {
+    const progressUpdate = this.recordProgress(genre, result, perfectPhrases);
+    this.results = {
+      mode: 'ghost',
+      genre,
+      result,
+      submission: null,
+      submissionError: null,
+      ghost,
       perfectPhrases,
       ...progressUpdate,
     };

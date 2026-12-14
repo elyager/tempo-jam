@@ -11,12 +11,11 @@ import {
   LEGACY_JOINED_KEY,
   LEGACY_STREAKS_KEY,
   attemptsKey,
-  dailyPostKey,
   leaderboardKey,
   namesKey,
   postMetadataKey,
 } from '../core/keys';
-import { createDailyPost, getPostMetadata } from '../core/post';
+import { cleanupDeletedPost, createDailyPost } from '../core/post';
 
 export const triggers = new Hono();
 
@@ -68,19 +67,13 @@ triggers.post('/on-app-upgrade', async (c) => {
 
 triggers.post('/on-post-delete', async (c) => {
   const input = await c.req.json<OnPostDeleteRequest>();
-  const metadata = await getPostMetadata(input.postId);
-  await redis.del(
-    postMetadataKey(input.postId),
-    leaderboardKey(input.postId),
-    namesKey(input.postId),
-    attemptsKey(input.postId)
+  await cleanupDeletedPost(
+    {
+      get: (key) => redis.get(key),
+      del: (key) => redis.del(key),
+    },
+    input.postId
   );
-
-  if (metadata) {
-    const key = dailyPostKey(metadata.daily.dateKey);
-    const mappedPostId = await redis.get(key);
-    if (mappedPostId === input.postId) await redis.del(key);
-  }
 
   console.log(`Removed TempoJam data for deleted post ${input.postId}.`);
   return c.json<TriggerResponse>({});

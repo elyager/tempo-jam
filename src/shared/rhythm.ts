@@ -741,18 +741,25 @@ export function scorePhrase(
   return state;
 }
 
-export function replayRun(
+export type ReplayRunTrace = {
+  result: RunResult;
+  phraseScores: number[];
+};
+
+export function replayRunWithTrace(
   daily: DailyConfig,
   logs: PhraseLog[],
   noFail = false
-): RunResult {
+): ReplayRunTrace {
   let state: PhraseResult | undefined;
   let phrasesCleared = 0;
+  const phraseScores: number[] = [];
   for (const log of logs) {
     if (log.phraseIndex !== phrasesCleared) break;
     const pattern = createPhrase(daily.genre, daily.seed, log.phraseIndex);
     state = scorePhrase(pattern, log.hits, state, noFail);
     phrasesCleared += 1;
+    phraseScores.push(state.score);
     if (!noFail && state.life <= 0) break;
   }
 
@@ -772,7 +779,18 @@ export function replayRun(
       undefined,
       noFail
     );
-  return summarizeRun(finalState, phrasesCleared);
+  return {
+    result: summarizeRun(finalState, phrasesCleared),
+    phraseScores,
+  };
+}
+
+export function replayRun(
+  daily: DailyConfig,
+  logs: PhraseLog[],
+  noFail = false
+): RunResult {
+  return replayRunWithTrace(daily, logs, noFail).result;
 }
 
 export function summarizeRun(
@@ -785,6 +803,17 @@ export function summarizeRun(
       ? 0
       : Math.round(((state.perfect + state.good * 0.6) / gradedHits) * 100);
   return { ...state, phrasesCleared, accuracy };
+}
+
+export function isoWeekKey(date = new Date()): string {
+  const day = date.getUTCDay() || 7;
+  const thursday = new Date(date);
+  thursday.setUTCDate(thursday.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(thursday.getUTCFullYear(), 0, 1));
+  const week = Math.ceil(
+    ((thursday.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7
+  );
+  return `${thursday.getUTCFullYear()}-W${week.toString().padStart(2, '0')}`;
 }
 
 export function getDailyConfig(date = new Date()): DailyConfig {

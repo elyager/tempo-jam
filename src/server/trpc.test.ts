@@ -1,20 +1,44 @@
 import { describe, expect, it } from 'vitest';
+import { createPhrase, expectedOffsetMs } from '../shared/rhythm';
+import {
+  RETENTION_SECONDS,
+  dailyPostKey,
+  ghostsKey,
+  leaderboardKey,
+  playerWeeksKey,
+  postMetadataKey,
+  weeklyLeaderboardKey,
+  weeklyNamesKey,
+  weeklyUserDaysKey,
+} from './core/keys';
+import { cleanupDeletedPost } from './core/post';
 import type { TempoServices, TempoStore } from './trpc';
 import { createTempoRouter } from './trpc';
 
-function createMemoryStore(): TempoStore {
+type MemoryStoreWithTracking = {
+  store: TempoStore;
+  expirations: Map<string, number>;
+};
+
+function createMemoryStore(): MemoryStoreWithTracking {
   const values = new Map<string, string>();
   const sorted = new Map<string, Map<string, number>>();
   const hashes = new Map<string, Map<string, string>>();
-  return {
+  const expirations = new Map<string, number>();
+  const store: TempoStore = {
     get: async (key) => values.get(key),
     set: async (key, value) => {
       values.set(key, value);
     },
     del: async (key) => {
       values.delete(key);
+      sorted.delete(key);
+      hashes.delete(key);
+      expirations.delete(key);
     },
-    expire: async () => undefined,
+    expire: async (key, seconds) => {
+      expirations.set(key, seconds);
+    },
     zAdd: async (key, member) => {
       const set = sorted.get(key) ?? new Map<string, number>();
       const isNew = !set.has(member.member);
@@ -31,6 +55,13 @@ function createMemoryStore(): TempoStore {
       );
     },
     zScore: async (key, member) => sorted.get(key)?.get(member),
+    zIncrBy: async (key, member, value) => {
+      const set = sorted.get(key) ?? new Map<string, number>();
+      const next = (set.get(member) ?? 0) + value;
+      set.set(member, next);
+      sorted.set(key, set);
+      return next;
+    },
     zRange: async (key, start, stop, reverse) => {
       const entries = [...(sorted.get(key)?.entries() ?? [])]
         .map(([member, score]) => ({ member, score }))
@@ -67,6 +98,15 @@ function createMemoryStore(): TempoStore {
       const hash = hashes.get(key);
       return fields.map((field) => hash?.get(field) ?? null);
     },
+    hGetAll: async (key) => {
+      const hash = hashes.get(key);
+      if (!hash) return {};
+      const record: Record<string, string> = {};
+      hash.forEach((value, field) => {
+        record[field] = value;
+      });
+      return record;
+    },
     hGet: async (key, field) => hashes.get(key)?.get(field),
     hSetNX: async (key, field, value) => {
       const hash = hashes.get(key) ?? new Map<string, string>();
@@ -76,6 +116,7 @@ function createMemoryStore(): TempoStore {
       return 1;
     },
   };
+  return { store, expirations };
 }
 
 function createServices(userId: string | null): TempoServices {
@@ -83,7 +124,7 @@ function createServices(userId: string | null): TempoServices {
     now: () => new Date('2026-07-15T12:00:00Z'),
     createRunId: () => '11111111-1111-4111-8111-111111111111',
     getUser: () => ({ id: userId, username: userId ? 'groover' : null }),
-    store: createMemoryStore(),
+    store: createMemoryStore().store,
   };
 }
 
@@ -158,5 +199,164 @@ describe('TempoJam tRPC router', () => {
     expect(bootstrap.playerBest).toBe(submission.result.score);
     expect(bootstrap.playerRank).toBe(1);
     expect(bootstrap.leaderboard[0]?.username).toBe('groover');
+  });
+
+  it('tracks cumulative weekly leaderboards, stores ghosts with retention, and cleans up on delete', async () => {
+    const { store, expirations } = createMemoryStore();
+    let now = new Date('2026-07-15T12:00:00Z');
+    let postId = 'post-day-1';
+    let currentUser = { id: 'user-1', username: 'alice' };
+    let runSeq = 0;
+
+    const services: TempoServices = {
+      now: () => now,
+      createRunId: () => {
+        runSeq += 1;
+        return `11111111-1111-4111-8111-11111111111${runSeq}`;
+      },
+      getUser: () => currentUser,
+      getPostId: () => postId,
+      store,
+    };
+
+    const caller = createTempoRouter(services).createCaller({});
+
+    // Day 1 run with 1 perfect phrase followed by misses
+    const run1 = await caller.daily.start();
+    const firstPhrase = createPhrase(run1.daily.genre, run1.daily.seed, 0);
+    const logsDay1 = [
+      {
+        phraseIndex: 0,
+        hits: firstPhrase.events.map((event) => ({
+          voice: event.voice,
+          offsetMs: expectedOffsetMs(firstPhrase, event),
+        })),
+      },
+      ...Array.from({ length: 19 }, (_value, idx) => ({
+        phraseIndex: idx + 1,
+        hits: [],
+      })),
+    ];
+    const sub1 = await caller.daily.submit({
+      runId: run1.runId ?? '',
+      logs: logsDay1,
+    });
+    expect(sub1.accepted).toBe(true);
+    expect(sub1.result.score).toBeGreaterThan(0);
+    expect(sub1.weekly.weekKey).toBe('2026-W29');
+    expect(sub1.weekly.playerScore).toBe(sub1.result.score);
+    expect(sub1.weekly.playerRank).toBe(1);
+
+    // Check RETENTION_SECONDS on new Redis keys
+    expect(expirations.get(ghostsKey(postId))).toBe(RETENTION_SECONDS);
+    expect(expirations.get(weeklyLeaderboardKey('2026-W29'))).toBe(
+      RETENTION_SECONDS
+    );
+    expect(expirations.get(weeklyNamesKey('2026-W29'))).toBe(
+      RETENTION_SECONDS
+    );
+    expect(expirations.get(weeklyUserDaysKey('2026-W29', 'user-1'))).toBe(
+      RETENTION_SECONDS
+    );
+    expect(expirations.get(playerWeeksKey('user-1'))).toBe(RETENTION_SECONDS);
+
+    // Day 2 in the same ISO week accumulates weekly score
+    now = new Date('2026-07-16T12:00:00Z');
+    postId = 'post-day-2';
+    const run2 = await caller.daily.start();
+    const secondPhrase = createPhrase(run2.daily.genre, run2.daily.seed, 0);
+    const logsDay2 = [
+      {
+        phraseIndex: 0,
+        hits: secondPhrase.events.map((event) => ({
+          voice: event.voice,
+          offsetMs: expectedOffsetMs(secondPhrase, event),
+        })),
+      },
+      ...Array.from({ length: 19 }, (_value, idx) => ({
+        phraseIndex: idx + 1,
+        hits: [],
+      })),
+    ];
+    const sub2 = await caller.daily.submit({
+      runId: run2.runId ?? '',
+      logs: logsDay2,
+    });
+    expect(sub2.weekly.playerScore).toBe(sub1.result.score + sub2.result.score);
+
+    // Rival user-2 queries Alice's ghost run on post-day-2
+    currentUser = { id: 'user-2', username: 'bob' };
+    const ghostLookup = await caller.daily.getGhost({ username: 'ALICE' });
+    expect(ghostLookup.ghost).not.toBeNull();
+    expect(ghostLookup.ghost?.username).toBe('alice');
+    expect(ghostLookup.ghost?.score).toBe(sub2.result.score);
+    expect(ghostLookup.ghost?.phraseScores.length).toBeGreaterThan(0);
+
+    // Alice deletes all her data — removes post scores, ghost runs, and weekly entries
+    currentUser = { id: 'user-1', username: 'alice' };
+    const deleted = await caller.privacy.deleteMyData();
+    expect(deleted.success).toBe(true);
+    expect(deleted.removedScoreCount).toBe(2);
+
+    const ghostAfterDelete = await caller.daily.getGhost({ username: 'alice' });
+    expect(ghostAfterDelete.ghost).toBeNull();
+    const weeklyAfterDelete = await caller.daily.weeklyLeaderboard();
+    expect(weeklyAfterDelete.participantCount).toBe(0);
+    expect(await store.get(playerWeeksKey('user-1'))).toBeUndefined();
+    expect(
+      await store.hGet?.(weeklyUserDaysKey('2026-W29', 'user-1'), '2026-07-15')
+    ).toBeUndefined();
+  });
+
+  it('cleans up post keys on delete and never clears dailyPostKey for custom posts', async () => {
+    const { store } = createMemoryStore();
+    await store.set(dailyPostKey('2026-07-15'), 'daily-post-1');
+    await store.set(
+      postMetadataKey('custom-post-99'),
+      JSON.stringify({
+        kind: 'custom',
+        postId: 'custom-post-99',
+        daily: {
+          dateKey: '2026-07-15',
+          genre: 'bossa',
+          seed: 1,
+          patternVersion: 'tempojam-v1',
+        },
+        createdAt: 1000,
+        scoreCommentId: null,
+      })
+    );
+    await store.zAdd(leaderboardKey('custom-post-99'), {
+      member: 'user-1',
+      score: 500,
+    });
+    await store.hSet(ghostsKey('custom-post-99'), { 'user-1': '{}' });
+
+    await cleanupDeletedPost(store, 'custom-post-99');
+
+    expect(await store.get(postMetadataKey('custom-post-99'))).toBeUndefined();
+    expect(await store.zCard(leaderboardKey('custom-post-99'))).toBe(0);
+    expect(await store.hGetAll?.(ghostsKey('custom-post-99'))).toEqual({});
+    // dailyPostKey must NOT be cleared when deleting a custom post
+    expect(await store.get(dailyPostKey('2026-07-15'))).toBe('daily-post-1');
+
+    // Deleting the actual daily post DOES clear dailyPostKey
+    await store.set(
+      postMetadataKey('daily-post-1'),
+      JSON.stringify({
+        kind: 'daily',
+        postId: 'daily-post-1',
+        daily: {
+          dateKey: '2026-07-15',
+          genre: 'reggae',
+          seed: 2,
+          patternVersion: 'tempojam-v1',
+        },
+        createdAt: 1000,
+        scoreCommentId: null,
+      })
+    );
+    await cleanupDeletedPost(store, 'daily-post-1');
+    expect(await store.get(dailyPostKey('2026-07-15'))).toBeUndefined();
   });
 });
