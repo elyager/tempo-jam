@@ -8,6 +8,10 @@ import type {
   PhraseResult,
 } from '../../shared/api';
 import {
+  CUSTOM_CHALLENGE_PHRASES,
+  customGrooveToPattern,
+} from '../../shared/customGroove';
+import {
   DEMO_CHALLENGES,
   GENRES,
   GOOD_WINDOW_MS,
@@ -19,9 +23,11 @@ import {
   scorePhrase,
   summarizeRun,
 } from '../../shared/rhythm';
+import { CalibrationOverlay } from '../CalibrationOverlay';
 import { CrewPerformer } from '../CrewPerformer';
 import { RhythmTrack } from '../RhythmTrack';
 import { RhythmAudio } from '../audio/RhythmAudio';
+import { formatOffsetMs } from '../audioCalibration';
 import {
   type PhrasePhase,
   type TimingHint,
@@ -131,6 +137,7 @@ export class Game extends Phaser.Scene {
   // Pause modal
   private paused = false;
   private pauseOverlay: Phaser.GameObjects.Container | null = null;
+  private calibrationOverlay: CalibrationOverlay | null = null;
 
   // Input state
   private lowPressed = false;
@@ -254,6 +261,14 @@ export class Game extends Phaser.Scene {
       this.options = { ...this.options, genre: started.daily.genre };
       this.performer.setGenre(started.daily.genre);
       this.track.setAccent(GENRES[started.daily.genre].accentColor);
+    } else if (this.options.mode === 'custom' && started?.customChallenge) {
+      this.options = {
+        ...this.options,
+        genre: started.customChallenge.genre,
+        customGroove: started.customChallenge,
+      };
+      this.performer.setGenre(started.customChallenge.genre);
+      this.track.setAccent(GENRES[started.customChallenge.genre].accentColor);
     }
     if (!this.scene.isActive()) return;
     this.startPhrase();
@@ -273,18 +288,26 @@ export class Game extends Phaser.Scene {
       appState.startRun?.daily ?? appState.bootstrap?.daily ?? getDailyConfig();
     const demoChallenge = getDemoChallenge(this.options.demoIndex ?? 0);
     const seed =
-      this.options.mode === 'daily'
+      this.options.mode === 'daily' || this.options.mode === 'ghost'
         ? daily.seed
         : this.options.mode === 'demo'
           ? demoChallenge.seed
           : 17;
-    this.pattern = createPhrase(
-      this.options.genre,
-      seed,
-      this.phraseIndex,
-      this.options.mode === 'daily' ? undefined : this.options.tier,
-      this.options.tempoScale
-    );
+    const usesDailyProgression =
+      this.options.mode === 'daily' || this.options.mode === 'ghost';
+    this.pattern =
+      this.options.mode === 'custom' && this.options.customGroove
+        ? customGrooveToPattern(
+            this.options.customGroove,
+            `custom-${this.phraseIndex}`
+          )
+        : createPhrase(
+            this.options.genre,
+            seed,
+            this.phraseIndex,
+            usesDailyProgression ? undefined : this.options.tier,
+            this.options.tempoScale
+          );
     this.track.setPattern(this.pattern);
     this.updateHud();
 
@@ -379,6 +402,24 @@ export class Game extends Phaser.Scene {
         run: () => this.telegraphPad(event.voice),
       });
     });
+
+    if (this.options.mode === 'ghost' && this.options.ghost) {
+      const ghostPhrase = this.options.ghost.logs.find(
+        (log) => log.phraseIndex === this.phraseIndex
+      );
+      ghostPhrase?.hits.forEach((hit) => {
+        if (hit.offsetMs < -120 || hit.offsetMs > responseMs + GOOD_WINDOW_MS) {
+          return;
+        }
+        events.push({
+          at: Math.max(
+            0,
+            audioLeadMs + demonstrateMs + countInMs + hit.offsetMs
+          ),
+          run: () => this.flashGhostPad(hit.voice),
+        });
+      });
+    }
 
     this.timeline = this.add.timeline(events);
     this.timeline.play();
@@ -574,6 +615,17 @@ export class Game extends Phaser.Scene {
     });
   }
 
+  private flashGhostPad(voice: DrumVoice): void {
+    if (this.phase !== 'respond' || prefersReducedMotion()) return;
+    const pad = voice === 'low' ? this.lowPad : this.highPad;
+    this.tweens.killTweensOf(pad.outer);
+    pad.outer.setStrokeStyle(3, COLORS.highlight, 1);
+    this.time.delayedCall(110, () => {
+      const accent = voice === 'low' ? COLORS.cyan : COLORS.magenta;
+      pad.outer.setStrokeStyle(3, accent, 0.95);
+    });
+  }
+
   private telegraphPad(voice: DrumVoice): void {
     if (this.phase !== 'respond' || prefersReducedMotion()) return;
     const pad = voice === 'low' ? this.lowPad : this.highPad;
@@ -722,11 +774,17 @@ export class Game extends Phaser.Scene {
       phraseIndex: this.phraseIndex,
       hits: [...this.phraseHits],
     });
+    const isRankedCustom =
+      this.options.mode === 'custom' && this.options.customRanked === true;
+    const isLifeMode =
+      this.options.mode === 'daily' ||
+      this.options.mode === 'ghost' ||
+      isRankedCustom;
     this.result = scorePhrase(
       this.pattern,
       this.phraseHits,
       this.result,
-      this.options.mode !== 'daily'
+      !isLifeMode
     );
     this.liveCombo = this.result.combo;
     this.updateComboVisuals();
@@ -760,8 +818,10 @@ export class Game extends Phaser.Scene {
     }
 
     const runComplete =
-      (this.options.mode === 'daily' && this.result.life <= 0) ||
+      (isLifeMode && this.result.life <= 0) ||
       this.options.mode === 'demo' ||
+      (this.options.mode === 'custom' &&
+        this.phraseIndex + 1 >= CUSTOM_CHALLENGE_PHRASES) ||
       (this.options.mode === 'practice' &&
         this.phraseIndex + 1 >= PRACTICE_PHRASES);
 
@@ -786,12 +846,29 @@ export class Game extends Phaser.Scene {
     this.audio.cancelScheduled();
     this.phaseText.setText('SESSION COMPLETE');
     const result = summarizeRun(this.result, this.logs.length);
-    if (this.options.mode === 'daily') {
+    if (
+      this.options.mode === 'daily' ||
+      (this.options.mode === 'custom' && this.options.customRanked === true)
+    ) {
       this.cueText.setText('SUBMITTING SCORE…').setAlpha(1);
       await appState.submitDaily(
         this.logs,
         result,
         this.options.genre,
+        this.perfectPhrases
+      );
+    } else if (this.options.mode === 'ghost' && this.options.ghost) {
+      appState.completeGhost(
+        result,
+        this.options.genre,
+        this.options.ghost,
+        this.perfectPhrases
+      );
+    } else if (this.options.mode === 'custom' && this.options.customGroove) {
+      appState.completeCustomPlaytest(
+        result,
+        this.options.genre,
+        this.options.customGroove,
         this.perfectPhrases
       );
     } else if (this.options.mode === 'practice') {
@@ -1198,6 +1275,8 @@ export class Game extends Phaser.Scene {
 
   private resumeFromPause(): void {
     this.paused = false;
+    this.calibrationOverlay?.destroy();
+    this.calibrationOverlay = null;
     this.pauseOverlay?.destroy(true);
     this.pauseOverlay = null;
     this.timeline?.stop();
@@ -1217,7 +1296,7 @@ export class Game extends Phaser.Scene {
       .setInteractive();
 
     const panelW = Math.min(width - 36, 400);
-    const panelH = 340;
+    const panelH = 396;
     const panel = this.add.graphics().setPosition(width / 2, height / 2);
     drawChamferedRect(
       panel,
@@ -1232,7 +1311,7 @@ export class Game extends Phaser.Scene {
     );
 
     const title = this.add
-      .text(width / 2, height / 2 - 128, 'PAUSED', {
+      .text(width / 2, height / 2 - 154, 'PAUSED', {
         fontFamily: FONT_DISPLAY,
         fontSize: '44px',
         fontStyle: '600',
@@ -1246,7 +1325,7 @@ export class Game extends Phaser.Scene {
     const resumeBtn = createArcadeButton(
       this,
       width / 2,
-      height / 2 - 66,
+      height / 2 - 92,
       'Resume Phrase',
       () => this.resumeFromPause(),
       { width: btnW, height: 46, fontSize: 14, accent: COLORS.cyan }
@@ -1255,7 +1334,7 @@ export class Game extends Phaser.Scene {
     const soundBtn = createArcadeButton(
       this,
       width / 2,
-      height / 2 - 10,
+      height / 2 - 36,
       appState.settings.soundEnabled ? 'Sound: ON' : 'Sound: MUTED',
       () => {
         const enabled = appState.toggleSound();
@@ -1272,12 +1351,12 @@ export class Game extends Phaser.Scene {
     );
 
     // Audio latency calibration row
-    const offsetY = height / 2 + 44;
+    const offsetY = height / 2 + 18;
     const offsetLabel = this.add
       .text(
         width / 2,
         offsetY,
-        `AUDIO OFFSET: ${appState.settings.audioOffsetMs >= 0 ? '+' : ''}${appState.settings.audioOffsetMs}ms`,
+        `AUDIO OFFSET: ${formatOffsetMs(appState.settings.audioOffsetMs)}`,
         {
           fontFamily: FONT_MONO,
           fontSize: '11px',
@@ -1311,10 +1390,36 @@ export class Game extends Phaser.Scene {
       { width: 58, height: 34, fontSize: 11, accent: COLORS.muted, secondary: true }
     );
 
+    const calibrateBtn = createArcadeButton(
+      this,
+      width / 2,
+      height / 2 + 68,
+      'Tap-to-Calibrate Sync',
+      () => {
+        this.calibrationOverlay?.destroy();
+        this.calibrationOverlay = new CalibrationOverlay(this, this.audio, {
+          onOffsetUpdated: () => {
+            if (this.paused) this.renderPauseOverlay();
+          },
+          onClose: () => {
+            this.calibrationOverlay = null;
+            if (this.paused) this.renderPauseOverlay();
+          },
+        });
+      },
+      {
+        width: btnW,
+        height: 40,
+        fontSize: 12,
+        accent: COLORS.highlight,
+        secondary: true,
+      }
+    );
+
     const restartBtn = createArcadeButton(
       this,
       width / 2 - (compact ? 64 : 74),
-      height / 2 + 110,
+      height / 2 + 136,
       'Restart',
       () => {
         this.paused = false;
@@ -1332,7 +1437,7 @@ export class Game extends Phaser.Scene {
     const quitBtn = createArcadeButton(
       this,
       width / 2 + (compact ? 64 : 74),
-      height / 2 + 110,
+      height / 2 + 136,
       'Quit',
       () => {
         this.paused = false;
@@ -1356,6 +1461,7 @@ export class Game extends Phaser.Scene {
       offsetLabel,
       minusBtn,
       plusBtn,
+      calibrateBtn,
       restartBtn,
       quitBtn,
     ]);
@@ -1419,14 +1525,31 @@ export class Game extends Phaser.Scene {
         ? `TOUR ${(this.options.demoIndex ?? 0) + 1}/${DEMO_CHALLENGES.length}`
         : this.options.mode === 'practice'
           ? `PRACTICE ${this.phraseIndex + 1}/${PRACTICE_PHRASES}`
-          : 'DAILY JAM';
+          : this.options.mode === 'custom'
+            ? `${this.options.customRanked ? 'CHALLENGE' : 'CUSTOM'} ${this.phraseIndex + 1}/${CUSTOM_CHALLENGE_PHRASES}`
+            : this.options.mode === 'ghost'
+              ? 'GHOST RACE'
+              : 'DAILY JAM';
     this.phraseText.setText(
       `PHRASE ${(this.phraseIndex + 1).toString().padStart(2, '0')} // ${this.pattern?.bpm ?? GENRES[this.options.genre].baseBpm} BPM // ${modeLabel}`
     );
 
-    // Rival / target tracker in Daily Jam
+    // Rival / Ghost pace tracker
+    const ghost = this.options.ghost;
     const rival = appState.bootstrap?.rival;
-    if (this.options.mode === 'daily' && rival) {
+    if (this.options.mode === 'ghost' && ghost) {
+      const ghostPace =
+        ghost.phraseScores[
+          Math.min(this.phraseIndex, Math.max(0, ghost.phraseScores.length - 1))
+        ] ?? ghost.score;
+      const diff = score - ghostPace;
+      this.rivalText
+        .setVisible(true)
+        .setText(
+          `GHOST u/${ghost.username}: ${diff >= 0 ? `+${diff.toLocaleString()} AHEAD` : `${diff.toLocaleString()} BEHIND`}`
+        )
+        .setColor(colorHex(diff >= 0 ? COLORS.success : COLORS.highlight));
+    } else if (this.options.mode === 'daily' && rival) {
       const remaining = rival.score - score;
       if (remaining > 0) {
         this.rivalText
@@ -1452,8 +1575,12 @@ export class Game extends Phaser.Scene {
     const compact = width < 700 || height < 640;
     const barWidth = Math.min(width * 0.34, 280);
     const y = compact ? 74 : 84;
+    const isLifeMode =
+      this.options.mode === 'daily' ||
+      this.options.mode === 'ghost' ||
+      (this.options.mode === 'custom' && this.options.customRanked === true);
     const lifeColor =
-      this.options.mode !== 'daily'
+      !isLifeMode
         ? COLORS.cyan
         : lifeValue > 50
           ? COLORS.success
@@ -1485,17 +1612,19 @@ export class Game extends Phaser.Scene {
     this.lifeText
       .setPosition(width / 2, y - 14)
       .setText(
-        this.options.mode !== 'daily'
+        !isLifeMode
           ? this.options.mode === 'demo'
             ? 'WORLD TOUR // NO-FAIL'
-            : 'PRACTICE // NO-FAIL'
+            : this.options.mode === 'custom'
+              ? 'CUSTOM GROOVE // NO-FAIL'
+              : 'PRACTICE // NO-FAIL'
           : `LIFE // ${Math.round(lifeValue)}`
       )
       .setColor(colorHex(lifeColor));
 
     // Lightweight low-life border pulse instead of WebGL vignette shader
     const dangerAlpha =
-      this.options.mode === 'daily' && lifeValue < 28
+      isLifeMode && lifeValue < 28
         ? Math.min(0.55, (28 - lifeValue) / 40)
         : 0;
     this.lowLifeBorder
@@ -1608,6 +1737,7 @@ export class Game extends Phaser.Scene {
     this.drawLifeBar(this.displayedLife);
     this.drawEqualizer();
     if (this.paused) this.renderPauseOverlay();
+    this.calibrationOverlay?.render();
   }
 
   private layoutPad(pad: PadView, x: number, y: number, radius: number): void {
@@ -1672,6 +1802,8 @@ export class Game extends Phaser.Scene {
     this.transitionTimer?.remove(false);
     this.transitionTimer = null;
     this.audio.cancelScheduled();
+    this.calibrationOverlay?.destroy();
+    this.calibrationOverlay = null;
     this.track.destroy();
     this.performer.destroy();
     this.game.loop.setFPSLimit(30);

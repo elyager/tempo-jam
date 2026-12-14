@@ -21,14 +21,24 @@ export const GOOD_WINDOW_MS = 110;
 export const STARTING_LIFE = 70;
 export const MAX_LIFE = 100;
 
-export const GENRE_ORDER: GenreId[] = [
+export const GENRE_ORDER: [GenreId, ...GenreId[]] = [
   'reggae',
   'salsa',
   'samba',
   'cumbia',
   'funk',
   'afrobeat',
+  'bossa',
+  'flamenco',
+  'reggaeton',
+  'jazz',
 ];
+
+export const CREW_ATLAS_FRAME_COUNT = 6;
+
+export function mascotFrameNeedsCrop(frame: number): boolean {
+  return frame === 4;
+}
 
 const FIRST_DEMO_CHALLENGE: DemoChallenge = {
   id: 'reggae-one-drop',
@@ -80,6 +90,38 @@ export const DEMO_CHALLENGES: DemoChallenge[] = [
     tier: 4,
     tempoScale: 1,
     seed: 601,
+  },
+  {
+    id: 'bossa-velvet-clave',
+    name: 'Velvet Bossa',
+    genre: 'bossa',
+    tier: 2,
+    tempoScale: 0.95,
+    seed: 709,
+  },
+  {
+    id: 'flamenco-compas',
+    name: 'Flamenco Compás',
+    genre: 'flamenco',
+    tier: 3,
+    tempoScale: 0.9,
+    seed: 811,
+  },
+  {
+    id: 'reggaeton-dembow',
+    name: 'Dembow Pulse',
+    genre: 'reggaeton',
+    tier: 2,
+    tempoScale: 1,
+    seed: 907,
+  },
+  {
+    id: 'jazz-swing-ride',
+    name: 'Midnight Swing',
+    genre: 'jazz',
+    tier: 4,
+    tempoScale: 0.95,
+    seed: 1009,
   },
 ];
 
@@ -153,6 +195,50 @@ export const GENRES: Record<GenreId, GenreConfig> = {
     baseBpm: 106,
     accentColor: 0xff6f91,
     mascotFrame: 5,
+  },
+  bossa: {
+    id: 'bossa',
+    name: 'Bossa Nova',
+    origin: 'Brazil',
+    lowInstrument: 'Surdo',
+    highInstrument: 'Rimstick',
+    description: 'Float crisp rim clicks above a gentle surdo sway.',
+    baseBpm: 118,
+    accentColor: 0x38e8b0,
+    mascotFrame: 2,
+  },
+  flamenco: {
+    id: 'flamenco',
+    name: 'Flamenco',
+    origin: 'Andalusia, Spain',
+    lowInstrument: 'Cajón',
+    highInstrument: 'Palmas',
+    description: 'Snap dry palmas accents over resonant cajón bass.',
+    baseBpm: 108,
+    accentColor: 0xff5a5f,
+    mascotFrame: 1,
+  },
+  reggaeton: {
+    id: 'reggaeton',
+    name: 'Reggaeton',
+    origin: 'Puerto Rico & Panama',
+    lowInstrument: 'Sub Kick',
+    highInstrument: 'Dembow',
+    description: 'Drive the unmistakable dembow boom-ch-boom-chick.',
+    baseBpm: 94,
+    accentColor: 0xffb830,
+    mascotFrame: 3,
+  },
+  jazz: {
+    id: 'jazz',
+    name: 'Jazz Swing',
+    origin: 'New Orleans & New York',
+    lowInstrument: 'Feather',
+    highInstrument: 'Ride',
+    description: 'Ride the triplet swing pulse with feathered kick drops.',
+    baseBpm: 124,
+    accentColor: 0x7aa2ff,
+    mascotFrame: 4,
   },
 };
 
@@ -314,13 +400,113 @@ const MOTIFS: Record<GenreId, GenreMotifs> = {
       ],
     },
   ],
+  bossa: [
+    { subdivision: 1, patterns: ['l-hl', 'lh-l', 'l-hb', 'lbl-'] },
+    {
+      subdivision: 2,
+      patterns: ['l--hl-h-', 'lh-l--hl', 'l-h-l--h', 'l--hl-b-'],
+    },
+    {
+      subdivision: 3,
+      patterns: [
+        'l--h--l-h--l',
+        'l-h---l--h-l',
+        'lh----l-h--b',
+        'l--hl--h-l--',
+      ],
+    },
+    {
+      subdivision: 4,
+      patterns: [
+        'l--h--l---h--l-h',
+        'l-h---l--h--l-h-',
+        'lh----l--h-l--bh',
+        'l--hl---h--l-h--',
+      ],
+    },
+  ],
+  flamenco: [
+    { subdivision: 1, patterns: ['lhh-', 'lhbh', 'l-hh', 'lb-h'] },
+    {
+      subdivision: 2,
+      patterns: ['l-hh-lh-', 'l-hbl-hh', 'lh-hl-bh', 'l--hlhh-'],
+    },
+    {
+      subdivision: 3,
+      patterns: [
+        'l-hh-ll-hh-l',
+        'l--hhl--hhl-',
+        'lh-h-bl-hh--',
+        'l-bh-hl-hh-b',
+      ],
+    },
+    {
+      subdivision: 4,
+      patterns: [
+        'l--h-h-l--h-hl-h',
+        'l-hh---ll-hh--bh',
+        'lh--h-bl--hh-l-h',
+        'l--bh-h-l--hh-b-',
+      ],
+    },
+  ],
+  reggaeton: [
+    { subdivision: 1, patterns: ['lhlh', 'lhbh', 'lblh', 'l-lh'] },
+    {
+      subdivision: 2,
+      patterns: ['l--hl-h-', 'l--hlhh-', 'l-bhl-h-', 'l--hllh-'],
+    },
+    {
+      subdivision: 3,
+      patterns: [
+        'l-hl--l-hl--',
+        'l-h--hl-h-l-',
+        'l--hl-l-bh--',
+        'l-hl-hl--hl-',
+      ],
+    },
+    {
+      subdivision: 4,
+      patterns: [
+        'l--hl-h-l--hl-h-',
+        'l--hl-h-l--hl-hh',
+        'l-bhl-h-l--hllh-',
+        'l--hl--hl--hl-bh',
+      ],
+    },
+  ],
+  jazz: [
+    { subdivision: 1, patterns: ['h-h-', 'lh-h', 'hbh-', 'lhh-'] },
+    {
+      subdivision: 2,
+      patterns: ['h-hh-hh-', 'lh-hh-bh', 'h-lh-hh-', 'l-hh-lh-'],
+    },
+    {
+      subdivision: 3,
+      patterns: [
+        'h--h-hh--h-h',
+        'l--h-hh--h-b',
+        'h--h-lh--h-h',
+        'l-hh-bh--h-h',
+      ],
+    },
+    {
+      subdivision: 4,
+      patterns: [
+        'h--hh--bh--hh--h',
+        'l--hh--hh-lhh--b',
+        'h--hl--hh--hh-lh',
+        'l-hh---bh--hh-l-',
+      ],
+    },
+  ],
 };
 
 function isVoiceCharacter(character: string): character is 'l' | 'h' | 'b' {
   return character === 'l' || character === 'h' || character === 'b';
 }
 
-function parseEvents(pattern: string): PatternEvent[] {
+export function parseEvents(pattern: string): PatternEvent[] {
   const events: PatternEvent[] = [];
   for (let step = 0; step < pattern.length; step += 1) {
     const character = pattern[step];
@@ -555,18 +741,25 @@ export function scorePhrase(
   return state;
 }
 
-export function replayRun(
+export type ReplayRunTrace = {
+  result: RunResult;
+  phraseScores: number[];
+};
+
+export function replayRunWithTrace(
   daily: DailyConfig,
   logs: PhraseLog[],
   noFail = false
-): RunResult {
+): ReplayRunTrace {
   let state: PhraseResult | undefined;
   let phrasesCleared = 0;
+  const phraseScores: number[] = [];
   for (const log of logs) {
     if (log.phraseIndex !== phrasesCleared) break;
     const pattern = createPhrase(daily.genre, daily.seed, log.phraseIndex);
     state = scorePhrase(pattern, log.hits, state, noFail);
     phrasesCleared += 1;
+    phraseScores.push(state.score);
     if (!noFail && state.life <= 0) break;
   }
 
@@ -586,7 +779,18 @@ export function replayRun(
       undefined,
       noFail
     );
-  return summarizeRun(finalState, phrasesCleared);
+  return {
+    result: summarizeRun(finalState, phrasesCleared),
+    phraseScores,
+  };
+}
+
+export function replayRun(
+  daily: DailyConfig,
+  logs: PhraseLog[],
+  noFail = false
+): RunResult {
+  return replayRunWithTrace(daily, logs, noFail).result;
 }
 
 export function summarizeRun(
@@ -599,6 +803,17 @@ export function summarizeRun(
       ? 0
       : Math.round(((state.perfect + state.good * 0.6) / gradedHits) * 100);
   return { ...state, phrasesCleared, accuracy };
+}
+
+export function isoWeekKey(date = new Date()): string {
+  const day = date.getUTCDay() || 7;
+  const thursday = new Date(date);
+  thursday.setUTCDate(thursday.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(thursday.getUTCFullYear(), 0, 1));
+  const week = Math.ceil(
+    ((thursday.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7
+  );
+  return `${thursday.getUTCFullYear()}-W${week.toString().padStart(2, '0')}`;
 }
 
 export function getDailyConfig(date = new Date()): DailyConfig {

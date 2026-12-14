@@ -1,5 +1,14 @@
 export type GenreId =
-  'reggae' | 'salsa' | 'samba' | 'cumbia' | 'funk' | 'afrobeat';
+  | 'reggae'
+  | 'salsa'
+  | 'samba'
+  | 'cumbia'
+  | 'funk'
+  | 'afrobeat'
+  | 'bossa'
+  | 'flamenco'
+  | 'reggaeton'
+  | 'jazz';
 
 export type DrumVoice = 'low' | 'high';
 
@@ -84,6 +93,36 @@ export type LeaderboardEntry = {
   username: string;
   score: number;
   isCurrentUser: boolean;
+  hasGhost?: boolean;
+};
+
+export type WeeklyLeaderboardSummary = {
+  weekKey: string;
+  leaderboard: LeaderboardEntry[];
+  playerScore: number;
+  playerRank: number | null;
+  participantCount: number;
+};
+
+export type CustomGrooveSpec = {
+  title: string;
+  genre: GenreId;
+  subdivision: Subdivision;
+  bpm: number;
+  pattern: string;
+};
+
+export type CustomChallengeConfig = CustomGrooveSpec & {
+  id: string;
+  creatorName: string;
+  code: string;
+};
+
+export type CreateCustomPostResponse = {
+  postId: string;
+  url: string;
+  code: string;
+  challenge: CustomChallengeConfig;
 };
 
 export type RivalState = {
@@ -100,10 +139,22 @@ export type StreakState = {
   freezeUsedThisWeek: boolean;
 };
 
+export type GhostRunSummary = {
+  username: string;
+  score: number;
+  accuracy: number;
+  maxCombo: number;
+  phrasesCleared: number;
+  phraseScores: number[];
+  logs: PhraseLog[];
+};
+
 export type BootstrapResponse = {
   postId: string;
   subredditName: string;
   username: string | null;
+  postKind: 'daily' | 'custom';
+  customChallenge: CustomChallengeConfig | null;
   ranked: boolean;
   daily: DailyConfig;
   hasRanked: boolean;
@@ -116,6 +167,7 @@ export type BootstrapResponse = {
   percentile: number | null;
   streak: StreakState;
   joined: boolean;
+  weekly: WeeklyLeaderboardSummary;
 };
 
 export type StartRunResponse = {
@@ -123,6 +175,8 @@ export type StartRunResponse = {
   ranked: boolean;
   hasRanked: boolean;
   postId: string;
+  postKind: 'daily' | 'custom';
+  customChallenge: CustomChallengeConfig | null;
   daily: DailyConfig;
 };
 
@@ -138,6 +192,7 @@ export type SubmitRunResponse = {
   enteredAtRank: number | null;
   streak: StreakState;
   result: RunResult;
+  weekly: WeeklyLeaderboardSummary;
 };
 
 export type ScoreCommentPreviewResponse = {

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { DailyConfig, HitEvent, PhraseLog } from './api';
 import {
+  CREW_ATLAS_FRAME_COUNT,
   DEMO_CHALLENGES,
   GENRE_ORDER,
+  GENRES,
   GOOD_WINDOW_MS,
   MAX_LIFE,
   PATTERN_VERSION,
@@ -11,13 +13,17 @@ import {
   getDailyConfig,
   getDemoChallenge,
   getPatternCatalog,
+  isoWeekKey,
+  mascotFrameNeedsCrop,
   replayRun,
+  replayRunWithTrace,
   scorePhrase,
 } from './rhythm';
 
 describe('rhythm content', () => {
-  it('provides a deterministic six-style demo tour across all tiers', () => {
-    expect(DEMO_CHALLENGES).toHaveLength(6);
+  it('provides a deterministic ten-style demo tour across all tiers', () => {
+    expect(DEMO_CHALLENGES).toHaveLength(10);
+    expect(GENRE_ORDER).toHaveLength(10);
     expect(new Set(DEMO_CHALLENGES.map((challenge) => challenge.genre))).toEqual(
       new Set(GENRE_ORDER)
     );
@@ -46,11 +52,18 @@ describe('rhythm content', () => {
     });
   });
 
-  it('provides sixteen curated patterns for every genre', () => {
+  it('provides sixteen non-empty curated patterns and valid mascot frames for every genre', () => {
     GENRE_ORDER.forEach((genre) => {
+      const config = GENRES[genre];
+      expect(config.mascotFrame).toBeGreaterThanOrEqual(0);
+      expect(config.mascotFrame).toBeLessThan(CREW_ATLAS_FRAME_COUNT);
+      expect(mascotFrameNeedsCrop(config.mascotFrame)).toBe(
+        config.mascotFrame === 4
+      );
       const catalog = getPatternCatalog(genre);
       expect(catalog).toHaveLength(16);
       catalog.forEach((pattern) => {
+        expect(pattern.events.length).toBeGreaterThan(0);
         expect(
           pattern.events.every(
             (event) => event.step < pattern.beats * pattern.subdivision
@@ -156,5 +169,16 @@ describe('scoring', () => {
     const result = replayRun(daily, logs);
     expect(result.life).toBe(0);
     expect(result.phrasesCleared).toBeLessThan(20);
+
+    const trace = replayRunWithTrace(daily, logs);
+    expect(trace.result).toEqual(result);
+    expect(trace.phraseScores).toHaveLength(result.phrasesCleared);
+    expect(trace.phraseScores.at(-1)).toBe(result.score);
+  });
+
+  it('computes consistent ISO week keys', () => {
+    expect(isoWeekKey(new Date('2026-07-15T12:00:00Z'))).toBe('2026-W29');
+    expect(isoWeekKey(new Date('2026-07-19T23:59:59Z'))).toBe('2026-W29');
+    expect(isoWeekKey(new Date('2026-07-20T00:00:00Z'))).toBe('2026-W30');
   });
 });

@@ -68,6 +68,10 @@ export class GameOver extends Scene {
     const results = appState.results;
     const result = results?.result;
     const isDemo = results?.mode === 'demo';
+    const isGhost = results?.mode === 'ghost';
+    const isCustom = results?.mode === 'custom';
+    const isRankedCustom = isCustom && results?.customRanked === true;
+    const ghost = results?.ghost;
     const demoIndex = results?.demoIndex ?? 0;
     const demoChallenge = getDemoChallenge(demoIndex);
     const accent = results ? GENRES[results.genre].accentColor : COLORS.magenta;
@@ -87,7 +91,11 @@ export class GameOver extends Scene {
         compact ? 26 : 36,
         isDemo
           ? `WORLD TOUR ${demoIndex + 1}/${DEMO_CHALLENGES.length} // ${demoChallenge.name.toUpperCase()}`
-          : `${results?.mode === 'practice' ? 'PRACTICE STUDIO' : 'DAILY JAM'} // ${results ? GENRES[results.genre].name.toUpperCase() : 'COMPLETE'}`,
+          : isGhost && ghost
+            ? `GHOST RACE // VS u/${ghost.username.toUpperCase()}`
+            : isCustom && results?.customGroove
+              ? `${isRankedCustom ? 'COMMUNITY CHALLENGE' : 'CUSTOM GROOVE'} // ${results.customGroove.title.toUpperCase()}`
+              : `${results?.mode === 'practice' ? 'PRACTICE STUDIO' : 'DAILY JAM'} // ${results ? GENRES[results.genre].name.toUpperCase() : 'COMPLETE'}`,
         {
           fontFamily: FONT_MONO,
           fontSize: compact ? '9px' : '11px',
@@ -219,12 +227,17 @@ export class GameOver extends Scene {
     const percentile =
       results?.submission?.percentile ?? appState.bootstrap?.percentile;
     const streak = results?.submission?.streak ?? appState.bootstrap?.streak;
+    const weekly = results?.submission?.weekly ?? appState.bootstrap?.weekly;
+    const weeklyText =
+      weekly && weekly.playerRank
+        ? `   •   WEEKLY #${weekly.playerRank}`
+        : '';
 
     const stats = this.add
       .text(
         statsLeft,
         panelTop + (compact ? 156 : 178),
-        `ACCURACY    ${result?.accuracy ?? 0}%   •   PHRASES ${result?.phrasesCleared ?? 0}\nMAX COMBO   ${result?.maxCombo ?? 0}×   •   STREAK ${streak?.current ?? 0}D\nDAILY RANK  ${rank ? `#${rank}` : '—'}${percentile === null || percentile === undefined ? '' : ` (TOP ${percentile}%)`}`,
+        `ACCURACY    ${result?.accuracy ?? 0}%   •   PHRASES ${result?.phrasesCleared ?? 0}\nMAX COMBO   ${result?.maxCombo ?? 0}×   •   STREAK ${streak?.current ?? 0}D\nDAILY RANK  ${rank ? `#${rank}` : '—'}${percentile === null || percentile === undefined ? '' : ` (TOP ${percentile}%)`}${weeklyText}`,
         {
           fontFamily: FONT_MONO,
           fontSize: compact ? '9px' : '11px',
@@ -241,20 +254,23 @@ export class GameOver extends Scene {
       appState.bootstrap?.nearbyLeaderboard ??
       [];
 
+    const ghostDelta = ghost ? finalScore - ghost.score : 0;
     const nearby = this.add
       .text(
         statsLeft,
         panelTop + (compact ? 216 : 246),
-        nearbyEntries.length > 0
-          ? `NEARBY // ${nearbyEntries
-              .slice(0, 3)
-              .map((entry) =>
-                entry.isCurrentUser
-                  ? `#${entry.rank} YOU`
-                  : `#${entry.rank} u/${entry.username}`
-              )
-              .join('  •  ')}`
-          : `NEXT DAILY JAM IN ${formatUtcCountdown()} UTC`,
+        isGhost && ghost
+          ? `YOU ${finalScore.toLocaleString()} (${result?.accuracy ?? 0}%)  •  GHOST ${ghost.score.toLocaleString()} (${ghost.accuracy}%)`
+          : nearbyEntries.length > 0
+            ? `NEARBY // ${nearbyEntries
+                .slice(0, 3)
+                .map((entry) =>
+                  entry.isCurrentUser
+                    ? `#${entry.rank} YOU`
+                    : `#${entry.rank} u/${entry.username}`
+                )
+                .join('  •  ')}`
+            : `NEXT DAILY JAM IN ${formatUtcCountdown()} UTC`,
         {
           fontFamily: FONT_MONO,
           fontSize: compact ? '8px' : '9px',
@@ -276,16 +292,26 @@ export class GameOver extends Scene {
         ? 'SCORE COMMENT POSTED // SHARING REMAINS OPTIONAL'
         : results?.submissionError
           ? results.submissionError
-          : goalBanner
-            ? goalBanner
-            : results?.submission?.accepted
-              ? `RANKED #${results.submission.enteredAtRank ?? '—'}${rival ? ` // ${rival.gap.toLocaleString()} PTS TO PASS u/${rival.username}` : ' // YOU SET THE PACE!'}`
-              : results?.submission?.alreadyRanked ||
-                  (results?.mode === 'daily' && appState.startRun?.hasRanked)
-                ? 'DAILY RANK LOCKED // REPLAYS BUILD MASTERY'
-                : isDemo
-                  ? `${GENRES[demoChallenge.genre].name.toUpperCase()} // TIER ${demoChallenge.tier} // UNRANKED`
-                  : 'NO-FAIL PRACTICE COMPLETE';
+          : isGhost && ghost
+            ? ghostDelta > 0
+              ? `VICTORY! +${ghostDelta.toLocaleString()} PTS OVER u/${ghost.username}`
+              : ghostDelta === 0
+                ? `DEAD HEAT! TIED WITH u/${ghost.username}`
+                : `GHOST WON BY ${Math.abs(ghostDelta).toLocaleString()} PTS`
+            : goalBanner
+              ? goalBanner
+              : results?.submission?.accepted
+                ? `RANKED #${results.submission.enteredAtRank ?? '—'}${rival ? ` // ${rival.gap.toLocaleString()} PTS TO PASS u/${rival.username}` : ' // YOU SET THE PACE!'}`
+                : results?.submission?.alreadyRanked ||
+                    (results?.mode === 'daily' && appState.startRun?.hasRanked)
+                  ? 'DAILY RANK LOCKED // REPLAYS BUILD MASTERY'
+                  : isDemo
+                    ? `${GENRES[demoChallenge.genre].name.toUpperCase()} // TIER ${demoChallenge.tier} // UNRANKED`
+                    : isCustom
+                      ? isRankedCustom
+                        ? 'COMMUNITY CHALLENGE COMPLETE'
+                        : 'CUSTOM PLAYTEST COMPLETE'
+                      : 'NO-FAIL PRACTICE COMPLETE';
 
     const status = this.add
       .text(statsLeft, panelTop + panelHeight - (compact ? 30 : 34), statusText.toUpperCase(), {
@@ -335,9 +361,14 @@ export class GameOver extends Scene {
     } else {
       const primaryLabel = appState.canRetryDailySubmission()
         ? 'Retry Submit'
-        : results?.mode === 'daily' && appState.bootstrap?.hasRanked
-          ? 'Replay Daily'
-          : 'Play Again';
+        : isGhost
+          ? 'Rematch Ghost'
+          : (results?.mode === 'daily' || isRankedCustom) &&
+              appState.bootstrap?.hasRanked
+            ? isRankedCustom
+              ? 'Replay Challenge'
+              : 'Replay Daily'
+            : 'Play Again';
 
       const primary = createArcadeButton(
         this,
@@ -380,7 +411,7 @@ export class GameOver extends Scene {
 
       this.layout.add([primary, menu]);
 
-      if (results?.mode === 'daily') {
+      if (results?.mode === 'daily' || isRankedCustom) {
         const socialY = Math.min(height - 34, buttonY + (compact ? 50 : 56));
         const commentDisabled =
           this.actionBusy ||

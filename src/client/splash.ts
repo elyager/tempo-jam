@@ -1,4 +1,5 @@
 import { context, requestExpandedMode } from '@devvit/web/client';
+import { CUSTOM_CHALLENGE_PHRASES } from '../shared/customGroove';
 import { GENRES, getDailyConfig } from '../shared/rhythm';
 import { trpc } from './api';
 import '@fontsource/teko/latin-600.css';
@@ -6,6 +7,8 @@ import '@fontsource/space-grotesk/latin-400.css';
 import '@fontsource/space-grotesk/latin-600.css';
 import '@fontsource/ibm-plex-mono/latin-500.css';
 
+const sectionLabel =
+  document.querySelector<HTMLDivElement>('.section-label');
 const startButton = document.querySelector<HTMLButtonElement>('#start-button');
 const startLabel = document.querySelector<HTMLSpanElement>('#start-label');
 const dailyTitle = document.querySelector<HTMLHeadingElement>('#daily-title');
@@ -17,6 +20,7 @@ const countdown = document.querySelector<HTMLParagraphElement>('#countdown');
 const streakPill = document.querySelector<HTMLSpanElement>('#streak-pill');
 
 if (
+  !sectionLabel ||
   !startButton ||
   !startLabel ||
   !dailyTitle ||
@@ -29,8 +33,10 @@ if (
   throw new Error('TempoJam splash markup is incomplete.');
 }
 
+const sectionLabelElement = sectionLabel;
 const dailyTitleElement = dailyTitle;
 const dailyStyleElement = dailyStyle;
+const playerElement = player;
 const socialProofElement = socialProof;
 const countdownElement = countdown;
 const startLabelElement = startLabel;
@@ -70,18 +76,29 @@ function updateCountdown(): void {
 async function loadSocialProof(): Promise<void> {
   try {
     const bootstrap = await trpc.game.bootstrap.query();
-    const serverGenre = GENRES[bootstrap.daily.genre];
+    const custom =
+      bootstrap.postKind === 'custom' ? bootstrap.customChallenge : null;
+    const serverGenre = GENRES[custom?.genre ?? bootstrap.daily.genre];
     applyGenreTheme(serverGenre.accentColor);
-    dailyTitleElement.textContent = serverGenre.name.toUpperCase();
-    dailyStyleElement.textContent = `${serverGenre.origin.toUpperCase()}  •  ${serverGenre.baseBpm} BPM`;
+    if (custom) {
+      sectionLabelElement.textContent = `COMMUNITY GROOVE • u/${custom.creatorName.toUpperCase()}`;
+      dailyTitleElement.textContent = custom.title.toUpperCase();
+      dailyStyleElement.textContent = `${serverGenre.name.toUpperCase()}  •  ${custom.bpm} BPM  •  ${CUSTOM_CHALLENGE_PHRASES} PHRASES`;
+      playerElement.textContent = `Play u/${custom.creatorName}'s custom two-pad pattern and climb the post leaderboard.`;
+      startLabelElement.textContent = bootstrap.hasRanked
+        ? 'PRACTICE & REMIX'
+        : 'PLAY CHALLENGE';
+    } else {
+      dailyTitleElement.textContent = serverGenre.name.toUpperCase();
+      dailyStyleElement.textContent = `${serverGenre.origin.toUpperCase()}  •  ${serverGenre.baseBpm} BPM`;
+      if (bootstrap.hasRanked) {
+        startLabelElement.textContent = 'PRACTICE & EXPLORE';
+      }
+    }
 
     if (bootstrap.streak.current > 0) {
       streakPillElement.hidden = false;
       streakPillElement.textContent = `🔥 ${bootstrap.streak.current}-DAY STREAK`;
-    }
-
-    if (bootstrap.hasRanked) {
-      startLabelElement.textContent = 'PRACTICE & EXPLORE';
     }
 
     const leader = bootstrap.leaderboard[0];
@@ -90,7 +107,9 @@ async function loadSocialProof(): Promise<void> {
     } else if (leader) {
       socialProofElement.textContent = `${bootstrap.participantCount} PLAYERS  •  #1 u/${leader.username} (${leader.score.toLocaleString()})`;
     } else {
-      socialProofElement.textContent = 'BE THE FIRST PLAYER ON TODAY’S BOARD';
+      socialProofElement.textContent = custom
+        ? 'BE THE FIRST PLAYER ON THIS GROOVE BOARD'
+        : 'BE THE FIRST PLAYER ON TODAY’S BOARD';
     }
   } catch {
     socialProofElement.textContent = 'DAILY RANKINGS LOAD IN THE GAME';
