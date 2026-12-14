@@ -1,17 +1,36 @@
-import { GameObjects, Geom, Scene } from 'phaser';
+import { GameObjects, Geom, Scene, Tweens } from 'phaser';
 import {
   navigateTo,
   showForm,
   showLoginPrompt,
   showToast,
 } from '@devvit/web/client';
-import type { DifficultyTier, GenreId } from '../../shared/api';
+import type {
+  CustomGrooveSpec,
+  DifficultyTier,
+  GenreId,
+  Subdivision,
+} from '../../shared/api';
+import {
+  CUSTOM_CHALLENGE_PHRASES,
+  CUSTOM_GROOVE_MAX_BPM,
+  CUSTOM_GROOVE_MIN_BPM,
+  createDefaultCustomGroove,
+  customGrooveToPattern,
+  decodeCustomGrooveCode,
+  encodeCustomGrooveCode,
+  resizeGroovePattern,
+  stepHasVoice,
+  togglePatternStep,
+  validateCustomGroove,
+} from '../../shared/customGroove';
 import {
   DEMO_CHALLENGES,
   GENRE_ORDER,
   GENRES,
   getDailyConfig,
   mascotFrameNeedsCrop,
+  phraseDurationMs,
 } from '../../shared/rhythm';
 import { RhythmAudio } from '../audio/RhythmAudio';
 import { appState, createDemoSession, type SessionOptions } from '../state';
@@ -40,6 +59,7 @@ const TIER_NAMES: Record<DifficultyTier, string> = {
 };
 
 const TEMPO_PRESETS = [0.75, 0.85, 1.0, 1.15];
+const SUBDIVISION_OPTIONS: Subdivision[] = [1, 2, 3, 4];
 
 export class MainMenu extends Scene {
   private layout: GameObjects.Container | null = null;
@@ -47,11 +67,14 @@ export class MainMenu extends Scene {
   private loading = true;
   private actionBusy = false;
   private deleteConfirmation = false;
-  private practiceOpen = false;
+  private viewMode: 'home' | 'practice' | 'creator' = 'home';
   private leaderboardTab: 'daily' | 'weekly' = 'daily';
   private selectedGenre: GenreId = 'reggae';
   private selectedTier: DifficultyTier = 1;
   private selectedTempo = 1;
+  private customDraft: CustomGrooveSpec = createDefaultCustomGroove('bossa');
+  private previewPlayhead: GameObjects.Rectangle | null = null;
+  private previewTween: Tweens.Tween | null = null;
 
   constructor() {
     super('MainMenu');
@@ -63,7 +86,8 @@ export class MainMenu extends Scene {
     this.selectedGenre = appState.settings.practiceGenre;
     this.selectedTier = appState.settings.practiceTier;
     this.selectedTempo = appState.settings.practiceTempo;
-    this.practiceOpen = false;
+    this.customDraft = { ...appState.settings.customDraft };
+    this.viewMode = 'home';
     this.deleteConfirmation = false;
     this.loading = appState.bootstrap === null;
 
@@ -75,7 +99,7 @@ export class MainMenu extends Scene {
     this.scale.on('resize', this.render, this);
     this.events.once('shutdown', () => {
       this.scale.off('resize', this.render, this);
-      this.audio?.cancelScheduled();
+      this.stopPreview();
     });
     void this.loadDaily();
   }
@@ -196,14 +220,160 @@ export class MainMenu extends Scene {
     }
   }
 
+  private stopPreview(): void {
+    this.previewTween?.stop();
+    this.previewTween = null;
+    this.previewPlayhead?.setVisible(false);
+    this.audio?.cancelScheduled();
+  }
+
+  private async copyGrooveText(code: string, label = 'Groove code'): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(code);
+      showToast(`${label} copied! Share it in any Reddit comment.`);
+    } catch {
+      await showForm({
+        title: `${label}`,
+        description: 'Copy this code to share your custom groove:',
+        fields: [
+          {
+            type: 'string',
+            name: 'code',
+            label: 'Groove code',
+            defaultValue: code,
+          },
+        ],
+        acceptLabel: 'Done',
+      });
+    }
+  }
+
+  private async editCustomTitle(): Promise<void> {
+    const form = await showForm({
+      title: 'Groove Title',
+      fields: [
+        {
+          type: 'string',
+          name: 'title',
+          label: 'Title (2-40 characters)',
+          defaultValue: this.customDraft.title,
+          required: true,
+        },
+      ],
+      acceptLabel: 'Save',
+    });
+    if (form.action !== 'SUBMITTED') return;
+    const next = {
+      ...this.customDraft,
+      title: form.values.title.trim(),
+    };
+    const check = validateCustomGroove({
+      ...next,
+      pattern: /[lhb]/.test(next.pattern) ? next.pattern : `l${next.pattern.slice(1)}`,
+    });
+    if (!check.ok) {
+      showToast(check.error);
+      return;
+    }
+    this.customDraft = { ...this.customDraft, title: form.values.title.trim() };
+    appState.setCustomDraft(this.customDraft);
+    this.render();
+  }
+
+  private async importGrooveCode(): Promise<void> {
+    const form = await showForm({
+      title: 'Import Groove Code',
+      description: 'Paste a TJC1- groove code shared in r/tempo_jam.',
+      fields: [
+        {
+          type: 'string',
+          name: 'code',
+          label: 'Groove code',
+          required: true,
+        },
+      ],
+      acceptLabel: 'Load Groove',
+    });
+    if (form.action !== 'SUBMITTED') return;
+    const decoded = decodeCustomGrooveCode(form.values.code);
+    if (!decoded.ok) {
+      showToast(decoded.error);
+      return;
+    }
+    this.customDraft = decoded.value;
+    appState.setCustomDraft(this.customDraft);
+    showToast(`Loaded "${decoded.value.title}"!`);
+    this.render();
+  }
+
+  private async publishCustomChallenge(): Promise<void> {
+    if (this.actionBusy) return;
+    if (!appState.bootstrap?.username) {
+      showLoginPrompt();
+      return;
+    }
+    const precheck = validateCustomGroove(this.customDraft);
+    if (!precheck.ok) {
+      showToast(precheck.error);
+      return;
+    }
+    const form = await showForm({
+      title: 'Post Community Challenge',
+      description: `Publish "${this.customDraft.title}" as a playable challenge post in r/${appState.bootstrap.subredditName}.`,
+      fields: [
+        {
+          type: 'string',
+          name: 'title',
+          label: 'Challenge title',
+          defaultValue: this.customDraft.title,
+          required: true,
+        },
+      ],
+      acceptLabel: 'Post Challenge',
+    });
+    if (form.action !== 'SUBMITTED') return;
+
+    const candidate: CustomGrooveSpec = {
+      ...this.customDraft,
+      title: form.values.title.trim(),
+    };
+    const validation = validateCustomGroove(candidate);
+    if (!validation.ok) {
+      showToast(validation.error);
+      return;
+    }
+
+    this.actionBusy = true;
+    this.render();
+    try {
+      this.customDraft = validation.value;
+      appState.setCustomDraft(this.customDraft);
+      const created = await appState.createCustomPost(validation.value);
+      showToast('Community challenge posted!');
+      navigateTo(created.url);
+    } catch (error) {
+      showToast(
+        error instanceof Error
+          ? error.message
+          : 'Could not publish community challenge.'
+      );
+    } finally {
+      this.actionBusy = false;
+      if (this.scene.isActive()) this.render();
+    }
+  }
+
   private render(): void {
+    this.stopPreview();
     this.layout?.destroy(true);
     const { width, height } = this.scale;
     this.cameras.resize(width, height);
     this.layout = this.add.container(0, 0);
 
-    if (this.practiceOpen) {
+    if (this.viewMode === 'practice') {
       this.renderPracticeStudio(width, height);
+    } else if (this.viewMode === 'creator') {
+      this.renderGrooveCreator(width, height);
     } else {
       this.renderHome(width, height);
     }
@@ -212,8 +382,12 @@ export class MainMenu extends Scene {
   private renderHome(width: number, height: number): void {
     if (!this.layout) return;
     const compact = width < 700 || height < 660;
+    const custom =
+      appState.bootstrap?.postKind === 'custom'
+        ? appState.bootstrap.customChallenge
+        : null;
     const daily = appState.bootstrap?.daily ?? getDailyConfig();
-    const config = GENRES[daily.genre];
+    const config = GENRES[custom?.genre ?? daily.genre];
 
     this.layout.add(
       createStageBackground(this, width, height, config.accentColor)
@@ -293,26 +467,42 @@ export class MainMenu extends Scene {
       this,
       contentLeft,
       panelTop + 26,
-      "TODAY'S GROOVE",
+      custom
+        ? `COMMUNITY CHALLENGE // u/${custom.creatorName.toUpperCase()}`
+        : "TODAY'S GROOVE",
       config.accentColor
     );
 
     const genreText = this.add
-      .text(contentLeft, panelTop + (compact ? 66 : 74), config.name.toUpperCase(), {
-        fontFamily: FONT_DISPLAY,
-        fontSize: compact ? '46px' : '62px',
-        fontStyle: '600',
-        color: colorHex(COLORS.text),
-        letterSpacing: 2,
-        resolution: TEXT_RESOLUTION,
-      })
+      .text(
+        contentLeft,
+        panelTop + (compact ? 66 : 74),
+        (custom ? custom.title : config.name).toUpperCase(),
+        {
+          fontFamily: FONT_DISPLAY,
+          fontSize: custom
+            ? compact
+              ? '34px'
+              : '44px'
+            : compact
+              ? '46px'
+              : '62px',
+          fontStyle: '600',
+          color: colorHex(COLORS.text),
+          letterSpacing: 2,
+          wordWrap: { width: panelWidth * 0.52 },
+          resolution: TEXT_RESOLUTION,
+        }
+      )
       .setOrigin(0, 0.5);
 
     const originText = this.add
       .text(
         contentLeft,
         panelTop + (compact ? 102 : 114),
-        `${config.origin.toUpperCase()}  •  ${config.baseBpm} BPM`,
+        custom
+          ? `${config.name.toUpperCase()}  •  ${custom.bpm} BPM  •  ${CUSTOM_CHALLENGE_PHRASES} PHRASES`
+          : `${config.origin.toUpperCase()}  •  ${config.baseBpm} BPM`,
         {
           fontFamily: FONT_MONO,
           fontSize: compact ? '9px' : '11px',
@@ -324,13 +514,20 @@ export class MainMenu extends Scene {
       .setOrigin(0, 0.5);
 
     const descText = this.add
-      .text(contentLeft, panelTop + (compact ? 132 : 148), config.description, {
-        fontFamily: FONT_UI,
-        fontSize: compact ? '12px' : '15px',
-        color: colorHex(COLORS.text),
-        wordWrap: { width: panelWidth * 0.52 },
-        resolution: TEXT_RESOLUTION,
-      })
+      .text(
+        contentLeft,
+        panelTop + (compact ? 132 : 148),
+        custom
+          ? `Play u/${custom.creatorName}'s pattern on ${config.lowInstrument} & ${config.highInstrument}.`
+          : config.description,
+        {
+          fontFamily: FONT_UI,
+          fontSize: compact ? '12px' : '15px',
+          color: colorHex(COLORS.text),
+          wordWrap: { width: panelWidth * 0.52 },
+          resolution: TEXT_RESOLUTION,
+        }
+      )
       .setOrigin(0, 0.5);
 
     // Competition status
@@ -525,12 +722,27 @@ export class MainMenu extends Scene {
       width / 2 - buttonWidth * 0.53,
       buttonY,
       this.loading
-        ? 'Loading Daily…'
-        : appState.bootstrap?.hasRanked
-          ? 'Replay Today'
-          : 'Play Ranked Daily',
+        ? 'Loading…'
+        : custom
+          ? appState.bootstrap?.hasRanked
+            ? 'Replay Challenge'
+            : 'Play Challenge'
+          : appState.bootstrap?.hasRanked
+            ? 'Replay Today'
+            : 'Play Ranked Daily',
       () => {
         if (this.loading) return;
+        if (custom) {
+          this.startSession({
+            mode: 'custom',
+            genre: custom.genre,
+            tier: 1,
+            tempoScale: 1,
+            customGroove: custom,
+            customRanked: true,
+          });
+          return;
+        }
         this.startSession({
           mode: 'daily',
           genre: daily.genre,
@@ -553,7 +765,7 @@ export class MainMenu extends Scene {
       'Practice Studio',
       () => {
         this.audio?.playUiClick(640);
-        this.practiceOpen = true;
+        this.viewMode = 'practice';
         this.render();
       },
       {
@@ -566,16 +778,18 @@ export class MainMenu extends Scene {
     );
 
     const secondRowY = Math.min(height - 66, buttonY + (compact ? 54 : 60));
+    const triGap = compact ? 8 : 12;
+    const triWidth = Math.min(182, (width - 36 - triGap * 2) / 3);
     const demoButton = createArcadeButton(
       this,
-      width / 2 - buttonWidth * 0.53,
+      width / 2 - (triWidth + triGap),
       secondRowY,
       `World Tour (${DEMO_CHALLENGES.length})`,
       () => this.startSession(createDemoSession(0)),
       {
-        width: buttonWidth,
+        width: triWidth,
         height: compact ? 44 : 46,
-        fontSize: compact ? 11 : 13,
+        fontSize: compact ? 10 : 12,
         accent: COLORS.highlight,
         secondary: true,
       }
@@ -583,15 +797,34 @@ export class MainMenu extends Scene {
 
     const ghostButton = createArcadeButton(
       this,
-      width / 2 + buttonWidth * 0.53,
+      width / 2,
       secondRowY,
       '⚔ Race Ghost',
       () => void this.startGhostRace(),
       {
-        width: buttonWidth,
+        width: triWidth,
         height: compact ? 44 : 46,
-        fontSize: compact ? 11 : 13,
+        fontSize: compact ? 10 : 12,
         accent: COLORS.success,
+        secondary: true,
+      }
+    );
+
+    const creatorButton = createArcadeButton(
+      this,
+      width / 2 + (triWidth + triGap),
+      secondRowY,
+      '✎ Groove Creator',
+      () => {
+        this.audio?.playUiClick(680);
+        this.viewMode = 'creator';
+        this.render();
+      },
+      {
+        width: triWidth,
+        height: compact ? 44 : 46,
+        fontSize: compact ? 10 : 12,
+        accent: config.accentColor,
         secondary: true,
       }
     );
@@ -650,6 +883,7 @@ export class MainMenu extends Scene {
       practiceButton,
       demoButton,
       ghostButton,
+      creatorButton,
       support,
       deleteData,
       footer,
@@ -673,7 +907,7 @@ export class MainMenu extends Scene {
       COLORS.text,
       () => {
         this.audio?.playUiClick(520);
-        this.practiceOpen = false;
+        this.viewMode = 'home';
         this.render();
       }
     );
@@ -954,12 +1188,515 @@ export class MainMenu extends Scene {
     this.layout.add(startBtn);
   }
 
+  private renderGrooveCreator(width: number, height: number): void {
+    if (!this.layout) return;
+    const compact = width < 700 || height < 660;
+    const genre = GENRES[this.customDraft.genre];
+
+    this.layout.add(
+      createStageBackground(this, width, height, genre.accentColor)
+    );
+
+    const headerY = compact ? 26 : 36;
+    const backBtn = this.createMiniChip(
+      compact ? 56 : 74,
+      headerY,
+      '← BACK',
+      COLORS.text,
+      () => {
+        this.audio?.playUiClick(520);
+        this.viewMode = 'home';
+        this.render();
+      }
+    );
+    const importBtn = this.createMiniChip(
+      width - (compact ? 64 : 84),
+      headerY,
+      'IMPORT CODE',
+      COLORS.cyan,
+      () => void this.importGrooveCode()
+    );
+
+    const heading = this.add
+      .text(width / 2, headerY, 'GROOVE CREATOR', {
+        fontFamily: FONT_DISPLAY,
+        fontSize: compact ? '34px' : '46px',
+        fontStyle: '600',
+        color: colorHex(COLORS.text),
+        letterSpacing: 2.4,
+        resolution: TEXT_RESOLUTION,
+      })
+      .setOrigin(0.5);
+
+    const titleChip = this.createMiniChip(
+      width / 2,
+      headerY + (compact ? 30 : 38),
+      `✎ ${this.customDraft.title.toUpperCase()}`,
+      genre.accentColor,
+      () => void this.editCustomTitle()
+    );
+
+    this.layout.add([backBtn, importBtn, heading, titleChip]);
+
+    // Genre & BPM Controls
+    const controlsY = headerY + (compact ? 68 : 82);
+    const genreBtnW = Math.min(260, (width - 40) * 0.52);
+    const genreCenterX = width / 2 - (compact ? width * 0.21 : 175);
+    const bpmCenterX = width / 2 + (compact ? width * 0.21 : 175);
+
+    const genrePrev = this.createMiniChip(
+      genreCenterX - genreBtnW * 0.42,
+      controlsY,
+      '◀',
+      genre.accentColor,
+      () => {
+        const idx = GENRE_ORDER.indexOf(this.customDraft.genre);
+        const nextGenre =
+          GENRE_ORDER[(idx - 1 + GENRE_ORDER.length) % GENRE_ORDER.length] ??
+          'reggae';
+        this.customDraft = { ...this.customDraft, genre: nextGenre };
+        appState.setCustomDraft(this.customDraft);
+        this.audio?.playUiClick(600);
+        this.render();
+      },
+      38
+    );
+    const genreLbl = this.add
+      .text(genreCenterX, controlsY, genre.name.toUpperCase(), {
+        fontFamily: FONT_MONO,
+        fontSize: compact ? '10px' : '12px',
+        color: colorHex(genre.accentColor),
+        letterSpacing: 1,
+        resolution: TEXT_RESOLUTION,
+      })
+      .setOrigin(0.5);
+    const genreNext = this.createMiniChip(
+      genreCenterX + genreBtnW * 0.42,
+      controlsY,
+      '▶',
+      genre.accentColor,
+      () => {
+        const idx = GENRE_ORDER.indexOf(this.customDraft.genre);
+        const nextGenre = GENRE_ORDER[(idx + 1) % GENRE_ORDER.length] ?? 'reggae';
+        this.customDraft = { ...this.customDraft, genre: nextGenre };
+        appState.setCustomDraft(this.customDraft);
+        this.audio?.playUiClick(640);
+        this.render();
+      },
+      38
+    );
+
+    const bpmMinus = this.createMiniChip(
+      bpmCenterX - (compact ? 64 : 78),
+      controlsY,
+      '-5',
+      COLORS.highlight,
+      () => {
+        this.customDraft = {
+          ...this.customDraft,
+          bpm: Math.max(CUSTOM_GROOVE_MIN_BPM, this.customDraft.bpm - 5),
+        };
+        appState.setCustomDraft(this.customDraft);
+        this.audio?.playUiClick(580);
+        this.render();
+      },
+      42
+    );
+    const bpmLbl = this.add
+      .text(bpmCenterX, controlsY, `${this.customDraft.bpm} BPM`, {
+        fontFamily: FONT_MONO,
+        fontSize: compact ? '10px' : '12px',
+        color: colorHex(COLORS.highlight),
+        resolution: TEXT_RESOLUTION,
+      })
+      .setOrigin(0.5);
+    const bpmPlus = this.createMiniChip(
+      bpmCenterX + (compact ? 64 : 78),
+      controlsY,
+      '+5',
+      COLORS.highlight,
+      () => {
+        this.customDraft = {
+          ...this.customDraft,
+          bpm: Math.min(CUSTOM_GROOVE_MAX_BPM, this.customDraft.bpm + 5),
+        };
+        appState.setCustomDraft(this.customDraft);
+        this.audio?.playUiClick(660);
+        this.render();
+      },
+      42
+    );
+
+    this.layout.add([
+      genrePrev,
+      genreLbl,
+      genreNext,
+      bpmMinus,
+      bpmLbl,
+      bpmPlus,
+    ]);
+
+    // Subdivision Selector
+    const subY = controlsY + (compact ? 38 : 44);
+    const subGap = 8;
+    const subW = Math.min(132, (width - 40 - subGap * 3) / 4);
+    SUBDIVISION_OPTIONS.forEach((sub, idx) => {
+      if (!this.layout) return;
+      const sx =
+        width / 2 -
+        ((SUBDIVISION_OPTIONS.length - 1) * (subW + subGap)) / 2 +
+        idx * (subW + subGap);
+      const selected = this.customDraft.subdivision === sub;
+      const chip = this.createMiniChip(
+        sx,
+        subY,
+        `${4 * sub} STEPS`,
+        selected ? COLORS.cyan : COLORS.muted,
+        () => {
+          this.customDraft = {
+            ...this.customDraft,
+            subdivision: sub,
+            pattern: resizeGroovePattern(this.customDraft.pattern, sub),
+          };
+          appState.setCustomDraft(this.customDraft);
+          this.audio?.playUiClick(560 + sub * 50);
+          this.render();
+        },
+        subW
+      );
+      this.layout.add(chip);
+    });
+
+    // Interactive 2-Row Sequencer Grid
+    const gridW = Math.min(width - 28, 760);
+    const gridH = compact ? Math.min(148, height * 0.25) : 176;
+    const gridTop = subY + (compact ? 28 : 34);
+    const gridLeft = width / 2 - gridW / 2;
+
+    const frame = this.add
+      .graphics()
+      .setPosition(width / 2, gridTop + gridH / 2);
+    drawChamferedRect(
+      frame,
+      gridW,
+      gridH,
+      COLORS.surface,
+      genre.accentColor,
+      0.95,
+      14,
+      1.6,
+      0.8
+    );
+    this.layout.add(frame);
+
+    const padLeft = compact ? 38 : 54;
+    const laneLeft = gridLeft + padLeft;
+    const laneW = gridW - padLeft - 14;
+    const steps = 4 * this.customDraft.subdivision;
+    const cellW = laneW / steps;
+    const highY = gridTop + gridH * 0.34;
+    const lowY = gridTop + gridH * 0.7;
+
+    const highLbl = this.add
+      .text(gridLeft + padLeft * 0.5, highY, 'HI', {
+        fontFamily: FONT_MONO,
+        fontSize: '10px',
+        fontStyle: 'bold',
+        color: colorHex(COLORS.magenta),
+        resolution: TEXT_RESOLUTION,
+      })
+      .setOrigin(0.5);
+    const lowLbl = this.add
+      .text(gridLeft + padLeft * 0.5, lowY, 'LO', {
+        fontFamily: FONT_MONO,
+        fontSize: '10px',
+        fontStyle: 'bold',
+        color: colorHex(COLORS.cyan),
+        resolution: TEXT_RESOLUTION,
+      })
+      .setOrigin(0.5);
+    this.layout.add([highLbl, lowLbl]);
+
+    const gridLines = this.add.graphics();
+    for (let step = 0; step < steps; step += 1) {
+      const cx = laneLeft + (step + 0.5) * cellW;
+      const isBeat = step % this.customDraft.subdivision === 0;
+      if (isBeat) {
+        const bx = laneLeft + step * cellW;
+        gridLines.lineStyle(1, COLORS.white, 0.2);
+        gridLines.lineBetween(bx, gridTop + 14, bx, gridTop + gridH - 12);
+        const beatNum = this.add
+          .text(
+            bx + 5,
+            gridTop + 10,
+            `${Math.floor(step / this.customDraft.subdivision) + 1}`,
+            {
+              fontFamily: FONT_MONO,
+              fontSize: '9px',
+              color: colorHex(COLORS.muted),
+              resolution: TEXT_RESOLUTION,
+            }
+          )
+          .setOrigin(0, 0.5);
+        this.layout.add(beatNum);
+      }
+
+      const hasHigh = stepHasVoice(this.customDraft.pattern, step, 'high');
+      const hasLow = stepHasVoice(this.customDraft.pattern, step, 'low');
+
+      if (hasHigh && hasLow) {
+        gridLines.lineStyle(2.5, COLORS.highlight, 0.78);
+        gridLines.lineBetween(cx, highY, cx, lowY);
+      }
+
+      const highSize = Math.min(13, cellW * 0.34);
+      const lowSize = Math.min(13, cellW * 0.34);
+
+      // High diamond cell
+      gridLines.fillStyle(
+        hasHigh ? COLORS.magenta : COLORS.surfaceRaised,
+        hasHigh ? 0.96 : 0.65
+      );
+      gridLines.lineStyle(
+        1.5,
+        hasHigh ? COLORS.white : COLORS.magenta,
+        hasHigh ? 0.95 : 0.38
+      );
+      gridLines.beginPath();
+      gridLines.moveTo(cx, highY - highSize);
+      gridLines.lineTo(cx + highSize, highY);
+      gridLines.lineTo(cx, highY + highSize);
+      gridLines.lineTo(cx - highSize, highY);
+      gridLines.closePath();
+      gridLines.fillPath();
+      gridLines.strokePath();
+
+      // Low circle cell
+      gridLines.fillStyle(
+        hasLow ? COLORS.cyan : COLORS.surfaceRaised,
+        hasLow ? 0.96 : 0.65
+      );
+      gridLines.lineStyle(
+        1.5,
+        hasLow ? COLORS.white : COLORS.cyan,
+        hasLow ? 0.95 : 0.38
+      );
+      gridLines.fillCircle(cx, lowY, lowSize);
+      gridLines.strokeCircle(cx, lowY, lowSize);
+
+      // Touch zones for each cell
+      const hitW = Math.max(18, cellW);
+      const hitH = gridH * 0.36;
+      const highZone = this.add
+        .zone(cx, highY, hitW, hitH)
+        .setInteractive({ useHandCursor: true })
+        .on('pointerdown', () => {
+          void this.audio?.unlock();
+          this.audio?.playVoice('high', this.customDraft.genre);
+          this.customDraft = {
+            ...this.customDraft,
+            pattern: togglePatternStep(this.customDraft.pattern, step, 'high'),
+          };
+          appState.setCustomDraft(this.customDraft);
+          this.render();
+        });
+      const lowZone = this.add
+        .zone(cx, lowY, hitW, hitH)
+        .setInteractive({ useHandCursor: true })
+        .on('pointerdown', () => {
+          void this.audio?.unlock();
+          this.audio?.playVoice('low', this.customDraft.genre);
+          this.customDraft = {
+            ...this.customDraft,
+            pattern: togglePatternStep(this.customDraft.pattern, step, 'low'),
+          };
+          appState.setCustomDraft(this.customDraft);
+          this.render();
+        });
+      this.layout.add([highZone, lowZone]);
+    }
+
+    this.previewPlayhead = this.add
+      .rectangle(laneLeft, gridTop + gridH / 2, 3, gridH - 22, COLORS.success, 0.9)
+      .setVisible(false);
+    this.layout.add([gridLines, this.previewPlayhead]);
+
+    // Action Row 1: Preview / Random / Clear / Test Play
+    const act1Y = gridTop + gridH + (compact ? 32 : 42);
+    const actGap = compact ? 6 : 10;
+    const actW = Math.min(165, (width - 36 - actGap * 3) / 4);
+    const previewBtn = createArcadeButton(
+      this,
+      width / 2 - actW * 1.5 - actGap * 1.5,
+      act1Y,
+      '▶ Preview',
+      () => {
+        void this.audio?.unlock().then(() => {
+          if (!this.audio) return;
+          this.stopPreview();
+          const pattern = customGrooveToPattern(this.customDraft, 'preview');
+          const durationMs = phraseDurationMs(pattern);
+          this.audio.schedulePattern(pattern, this.audio.now + 0.04, true);
+          if (this.previewPlayhead) {
+            this.previewPlayhead.setPosition(laneLeft, gridTop + gridH / 2).setVisible(true);
+            this.previewTween = this.tweens.add({
+              targets: this.previewPlayhead,
+              x: laneLeft + laneW,
+              duration: durationMs,
+              onComplete: () => this.previewPlayhead?.setVisible(false),
+            });
+          }
+        });
+      },
+      {
+        width: actW,
+        height: 44,
+        fontSize: compact ? 10 : 12,
+        accent: COLORS.success,
+      }
+    );
+
+    const randomBtn = createArcadeButton(
+      this,
+      width / 2 - actW * 0.5 - actGap * 0.5,
+      act1Y,
+      'Random',
+      () => {
+        const chars = ['-', '-', 'l', 'h', 'b'];
+        let nextPattern = '';
+        for (let i = 0; i < steps; i += 1) {
+          if (i === 0) {
+            nextPattern += 'l';
+          } else {
+            nextPattern += chars[Math.floor(Math.random() * chars.length)] ?? '-';
+          }
+        }
+        this.customDraft = { ...this.customDraft, pattern: nextPattern };
+        appState.setCustomDraft(this.customDraft);
+        this.audio?.playUiClick(660);
+        this.render();
+      },
+      {
+        width: actW,
+        height: 44,
+        fontSize: compact ? 10 : 12,
+        accent: COLORS.highlight,
+        secondary: true,
+      }
+    );
+
+    const clearBtn = createArcadeButton(
+      this,
+      width / 2 + actW * 0.5 + actGap * 0.5,
+      act1Y,
+      'Clear',
+      () => {
+        this.customDraft = {
+          ...this.customDraft,
+          pattern: '-'.repeat(steps),
+        };
+        appState.setCustomDraft(this.customDraft);
+        this.audio?.playUiClick(500);
+        this.render();
+      },
+      {
+        width: actW,
+        height: 44,
+        fontSize: compact ? 10 : 12,
+        accent: COLORS.muted,
+        secondary: true,
+      }
+    );
+
+    const testBtn = createArcadeButton(
+      this,
+      width / 2 + actW * 1.5 + actGap * 1.5,
+      act1Y,
+      'Test Play',
+      () => {
+        const check = validateCustomGroove(this.customDraft);
+        if (!check.ok) {
+          showToast(check.error);
+          return;
+        }
+        this.startSession({
+          mode: 'custom',
+          genre: check.value.genre,
+          tier: 1,
+          tempoScale: 1,
+          customGroove: check.value,
+          customRanked: false,
+        });
+      },
+      {
+        width: actW,
+        height: 44,
+        fontSize: compact ? 10 : 12,
+        accent: COLORS.cyan,
+        secondary: true,
+      }
+    );
+
+    // Action Row 2: Copy Code / Post Challenge
+    const act2Y = Math.min(height - 34, act1Y + (compact ? 52 : 58));
+    const shareW = Math.min(260, (width - 44) / 2);
+    const copyBtn = createArcadeButton(
+      this,
+      width / 2 - shareW * 0.53,
+      act2Y,
+      'Copy Code',
+      () => {
+        const check = validateCustomGroove(this.customDraft);
+        if (!check.ok) {
+          showToast(check.error);
+          return;
+        }
+        const code = encodeCustomGrooveCode(check.value);
+        void this.copyGrooveText(code, 'Groove code');
+      },
+      {
+        width: shareW,
+        height: 46,
+        fontSize: compact ? 12 : 13,
+        accent: COLORS.magenta,
+        secondary: true,
+      }
+    );
+
+    const postBtn = createArcadeButton(
+      this,
+      width / 2 + shareW * 0.53,
+      act2Y,
+      this.actionBusy
+        ? 'Posting…'
+        : `Post to r/${appState.bootstrap?.subredditName ?? 'tempo_jam'}`,
+      () => void this.publishCustomChallenge(),
+      {
+        width: shareW,
+        height: 46,
+        fontSize: compact ? 11 : 13,
+        accent: genre.accentColor,
+        disabled: this.actionBusy,
+      }
+    );
+
+    this.layout.add([
+      previewBtn,
+      randomBtn,
+      clearBtn,
+      testBtn,
+      copyBtn,
+      postBtn,
+    ]);
+  }
+
   private createMiniChip(
     x: number,
     y: number,
     label: string,
     accent: number,
-    onTap: () => void
+    onTap: () => void,
+    minWidth = 96
   ): GameObjects.Container {
     const container = this.add.container(x, y);
     const text = this.add
@@ -971,7 +1708,7 @@ export class MainMenu extends Scene {
         resolution: TEXT_RESOLUTION,
       })
       .setOrigin(0.5);
-    const w = Math.max(96, text.width + 22);
+    const w = Math.max(minWidth, text.width + 22);
     const h = 30;
     const bg = this.add.graphics();
     drawChamferedRect(bg, w, h, COLORS.surface, accent, 0.9, 6, 1, 0.55);

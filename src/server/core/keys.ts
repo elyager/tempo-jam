@@ -55,3 +55,7 @@ export function weeklyUserDaysKey(weekKey: string, userId: string): string {
 export function playerWeeksKey(userId: string): string {
   return `tempojam:player-weeks:v1:${userId}`;
 }
+
+export function customPostCooldownKey(userId: string): string {
+  return `tempojam:custom-cooldown:v1:${userId}`;
+}

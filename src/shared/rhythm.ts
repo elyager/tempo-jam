@@ -506,7 +506,7 @@ function isVoiceCharacter(character: string): character is 'l' | 'h' | 'b' {
   return character === 'l' || character === 'h' || character === 'b';
 }
 
-function parseEvents(pattern: string): PatternEvent[] {
+export function parseEvents(pattern: string): PatternEvent[] {
   const events: PatternEvent[] = [];
   for (let step = 0; step < pattern.length; step += 1) {
     const character = pattern[step];

@@ -104,14 +104,25 @@ export type WeeklyLeaderboardSummary = {
   participantCount: number;
 };
 
-export type GhostRunSummary = {
-  username: string;
-  score: number;
-  accuracy: number;
-  maxCombo: number;
-  phrasesCleared: number;
-  phraseScores: number[];
-  logs: PhraseLog[];
+export type CustomGrooveSpec = {
+  title: string;
+  genre: GenreId;
+  subdivision: Subdivision;
+  bpm: number;
+  pattern: string;
+};
+
+export type CustomChallengeConfig = CustomGrooveSpec & {
+  id: string;
+  creatorName: string;
+  code: string;
+};
+
+export type CreateCustomPostResponse = {
+  postId: string;
+  url: string;
+  code: string;
+  challenge: CustomChallengeConfig;
 };
 
 export type RivalState = {
@@ -128,10 +139,22 @@ export type StreakState = {
   freezeUsedThisWeek: boolean;
 };
 
+export type GhostRunSummary = {
+  username: string;
+  score: number;
+  accuracy: number;
+  maxCombo: number;
+  phrasesCleared: number;
+  phraseScores: number[];
+  logs: PhraseLog[];
+};
+
 export type BootstrapResponse = {
   postId: string;
   subredditName: string;
   username: string | null;
+  postKind: 'daily' | 'custom';
+  customChallenge: CustomChallengeConfig | null;
   ranked: boolean;
   daily: DailyConfig;
   hasRanked: boolean;
@@ -152,6 +175,8 @@ export type StartRunResponse = {
   ranked: boolean;
   hasRanked: boolean;
   postId: string;
+  postKind: 'daily' | 'custom';
+  customChallenge: CustomChallengeConfig | null;
   daily: DailyConfig;
 };
 

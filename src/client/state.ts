@@ -1,5 +1,7 @@
 import type {
   BootstrapResponse,
+  CreateCustomPostResponse,
+  CustomGrooveSpec,
   DailyConfig,
   DifficultyTier,
   GenreId,
@@ -10,6 +12,10 @@ import type {
   StartRunResponse,
   SubmitRunResponse,
 } from '../shared/api';
+import {
+  createDefaultCustomGroove,
+  validateCustomGroove,
+} from '../shared/customGroove';
 import {
   getDailyConfig,
   getDemoChallenge,
@@ -23,7 +29,7 @@ import {
 } from './telemetry';
 import { gradeForAccuracy, type GradeRank } from './theme';
 
-export type GameMode = 'daily' | 'practice' | 'demo' | 'ghost';
+export type GameMode = 'daily' | 'practice' | 'demo' | 'ghost' | 'custom';
 
 export type SessionOptions = {
   mode: GameMode;
@@ -32,6 +38,8 @@ export type SessionOptions = {
   tempoScale: number;
   demoIndex?: number;
   ghost?: GhostRunSummary;
+  customGroove?: CustomGrooveSpec;
+  customRanked?: boolean;
 };
 
 export type GenreBestRecord = {
@@ -55,6 +63,8 @@ export type ResultsState = {
   submissionError: string | null;
   demoIndex?: number;
   ghost?: GhostRunSummary;
+  customGroove?: CustomGrooveSpec;
+  customRanked?: boolean;
   perfectPhrases: number;
   isNewPersonalBest: boolean;
   newlyCompletedGoals: string[];
@@ -67,6 +77,7 @@ type LocalSettings = {
   practiceTier: DifficultyTier;
   practiceTempo: number;
   audioOffsetMs: number;
+  customDraft: CustomGrooveSpec;
 };
 
 type LocalProgress = {
@@ -98,6 +109,7 @@ function defaultSettings(): LocalSettings {
     practiceTier: 1,
     practiceTempo: 1,
     audioOffsetMs: 0,
+    customDraft: createDefaultCustomGroove('bossa'),
   };
 }
 
@@ -169,6 +181,11 @@ function loadSettings(): LocalSettings {
         'audioOffsetMs' in value && typeof value.audioOffsetMs === 'number'
           ? clampAudioOffset(value.audioOffsetMs)
           : defaults.audioOffsetMs,
+      customDraft: (() => {
+        if (!('customDraft' in value)) return defaults.customDraft;
+        const checked = validateCustomGroove(value.customDraft);
+        return checked.ok ? checked.value : defaults.customDraft;
+      })(),
     };
   } catch {
     return defaults;
@@ -286,6 +303,8 @@ class AppState {
         postId: '',
         subredditName: 'tempo_jam',
         username: null,
+        postKind: 'daily',
+        customChallenge: null,
         ranked: false,
         daily,
         hasRanked: false,
@@ -404,7 +423,10 @@ class AppState {
   ): Promise<StartRunResponse | null> {
     this.currentSession = options;
     this.results = null;
-    if (options.mode !== 'daily') {
+    const isRankedPostSession =
+      options.mode === 'daily' ||
+      (options.mode === 'custom' && options.customRanked === true);
+    if (!isRankedPostSession) {
       this.startRun = null;
       return null;
     }
@@ -418,6 +440,8 @@ class AppState {
         ranked: false,
         hasRanked: this.bootstrap?.hasRanked ?? false,
         postId: this.bootstrap?.postId ?? '',
+        postKind: this.bootstrap?.postKind ?? 'daily',
+        customChallenge: this.bootstrap?.customChallenge ?? null,
         daily,
       };
       return this.startRun;
@@ -466,13 +490,20 @@ class AppState {
       finalResult,
       perfectPhrases
     );
+    const isCustom = this.currentSession?.mode === 'custom';
     this.results = {
-      mode: 'daily',
+      mode: isCustom ? 'custom' : 'daily',
       genre,
       result: finalResult,
       submission,
       submissionError,
       perfectPhrases,
+      ...(isCustom && this.currentSession?.customGroove
+        ? {
+            customGroove: this.currentSession.customGroove,
+            customRanked: true,
+          }
+        : {}),
       ...progressUpdate,
     };
     return this.results;
@@ -593,6 +624,38 @@ class AppState {
       ...progressUpdate,
     };
     return this.results;
+  }
+
+  completeCustomPlaytest(
+    result: RunResult,
+    genre: GenreId,
+    customGroove: CustomGrooveSpec,
+    perfectPhrases = 0
+  ): ResultsState {
+    const progressUpdate = this.recordProgress(genre, result, perfectPhrases);
+    this.results = {
+      mode: 'custom',
+      genre,
+      result,
+      submission: null,
+      submissionError: null,
+      customGroove,
+      customRanked: false,
+      perfectPhrases,
+      ...progressUpdate,
+    };
+    return this.results;
+  }
+
+  setCustomDraft(groove: CustomGrooveSpec): void {
+    this.settings.customDraft = groove;
+    this.saveSettings();
+  }
+
+  async createCustomPost(
+    groove: CustomGrooveSpec
+  ): Promise<CreateCustomPostResponse> {
+    return trpc.custom.createPost.mutate(groove);
   }
 
   setPracticeSettings(

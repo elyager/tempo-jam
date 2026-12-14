@@ -1,6 +1,15 @@
 import { context, reddit, redis } from '@devvit/web/server';
 import { z } from 'zod';
-import type { DailyConfig } from '../../shared/api';
+import type {
+  CreateCustomPostResponse,
+  CustomChallengeConfig,
+  CustomGrooveSpec,
+  DailyConfig,
+} from '../../shared/api';
+import {
+  customGrooveSchema,
+  encodeCustomGrooveCode,
+} from '../../shared/customGroove';
 import { GENRES, GENRE_ORDER, getDailyConfig } from '../../shared/rhythm';
 import {
   RETENTION_SECONDS,
@@ -13,6 +22,7 @@ import {
 } from './keys';
 
 const SCORE_THREAD_MARKER = 'TEMPOJAM DAILY SCORE THREAD';
+const CUSTOM_SCORE_THREAD_MARKER = 'TEMPOJAM SCORE THREAD';
 const CREATION_LOCK_MS = 10 * 60 * 1000;
 
 const dailyConfigSchema = z.object({
@@ -22,40 +32,69 @@ const dailyConfigSchema = z.object({
   patternVersion: z.string(),
 });
 
+export const customChallengeSchema = customGrooveSchema.extend({
+  id: z.string().min(1),
+  creatorName: z.string().min(1),
+  code: z.string().min(1),
+});
+
 const dailyPostMetadataSchema = z.object({
-  kind: z.enum(['daily', 'custom']).default('daily'),
+  kind: z.literal('daily').default('daily'),
   postId: z.string(),
   daily: dailyConfigSchema,
   createdAt: z.number(),
   scoreCommentId: z.string().nullable(),
 });
 
+const customPostMetadataSchema = z.object({
+  kind: z.literal('custom'),
+  postId: z.string(),
+  custom: customChallengeSchema,
+  createdAt: z.number(),
+  scoreCommentId: z.string().nullable(),
+});
+
+export const postMetadataSchema = z.union([
+  customPostMetadataSchema,
+  dailyPostMetadataSchema,
+]);
+
 export type DailyPostMetadata = z.infer<typeof dailyPostMetadataSchema>;
+export type CustomPostMetadata = z.infer<typeof customPostMetadataSchema>;
+export type PostMetadata = DailyPostMetadata | CustomPostMetadata;
 
 export type DailyPostResult = {
   postId: string;
   created: boolean;
 };
 
+export function parseCustomPostData(
+  postData: unknown
+): CustomChallengeConfig | null {
+  if (!postData || typeof postData !== 'object') return null;
+  if (!('kind' in postData) || postData.kind !== 'custom') return null;
+  if (!('custom' in postData)) return null;
+  const parsed = customChallengeSchema.safeParse(postData.custom);
+  return parsed.success ? parsed.data : null;
+}
+
 export async function getPostMetadata(
   postId: string
-): Promise<DailyPostMetadata | null> {
+): Promise<PostMetadata | null> {
   const stored = await redis.get(postMetadataKey(postId));
   if (!stored) return null;
   const parsed: unknown = JSON.parse(stored);
-  return dailyPostMetadataSchema.parse(parsed);
+  return postMetadataSchema.parse(parsed);
 }
 
-export async function savePostMetadata(
-  metadata: DailyPostMetadata
-): Promise<void> {
+export async function savePostMetadata(metadata: PostMetadata): Promise<void> {
   await redis.set(postMetadataKey(metadata.postId), JSON.stringify(metadata));
   await redis.expire(postMetadataKey(metadata.postId), RETENTION_SECONDS);
 }
 
 export async function ensureContextPostMetadata(
   now = new Date()
-): Promise<DailyPostMetadata> {
+): Promise<PostMetadata> {
   const postId = context.postId;
   if (!postId) {
     throw new Error('TempoJam must be opened from a Reddit post.');
@@ -63,13 +102,22 @@ export async function ensureContextPostMetadata(
   const existing = await getPostMetadata(postId);
   if (existing) return existing;
 
-  const metadata: DailyPostMetadata = {
-    kind: 'daily',
-    postId,
-    daily: getDailyConfig(now),
-    createdAt: now.getTime(),
-    scoreCommentId: null,
-  };
+  const customFromPostData = parseCustomPostData(context.postData);
+  const metadata: PostMetadata = customFromPostData
+    ? {
+        kind: 'custom',
+        postId,
+        custom: customFromPostData,
+        createdAt: now.getTime(),
+        scoreCommentId: null,
+      }
+    : {
+        kind: 'daily',
+        postId,
+        daily: getDailyConfig(now),
+        createdAt: now.getTime(),
+        scoreCommentId: null,
+      };
   await savePostMetadata(metadata);
   return metadata;
 }
@@ -80,12 +128,12 @@ async function createScoreThread(postId: string): Promise<string | null> {
     const comment = await reddit.submitComment({
       id: context.postId,
       runAs: 'APP',
-      text: `**${SCORE_THREAD_MARKER}**\n\nShared Daily Jam scores appear as replies here. Score sharing is always optional.`,
+      text: `**${SCORE_THREAD_MARKER}**\n\nShared TempoJam scores appear as replies here. Score sharing is always optional.`,
     });
     await comment.distinguish(true);
     return comment.id;
   } catch (error) {
-    console.error('Failed to create the Daily Jam score thread:', error);
+    console.error('Failed to create the TempoJam score thread:', error);
     return null;
   }
 }
@@ -99,15 +147,17 @@ export async function findOrCreateContextScoreThread(): Promise<
   const comments = await reddit
     .getComments({ postId: context.postId, limit: 100, sort: 'old' })
     .all();
-  const existing = comments.find((comment) =>
-    comment.body.includes(SCORE_THREAD_MARKER)
+  const existing = comments.find(
+    (comment) =>
+      comment.body.includes(SCORE_THREAD_MARKER) ||
+      comment.body.includes(CUSTOM_SCORE_THREAD_MARKER)
   );
   if (existing) return existing;
 
   const comment = await reddit.submitComment({
     id: context.postId,
     runAs: 'APP',
-    text: `**${SCORE_THREAD_MARKER}**\n\nShared Daily Jam scores appear as replies here. Score sharing is always optional.`,
+    text: `**${SCORE_THREAD_MARKER}**\n\nShared TempoJam scores appear as replies here. Score sharing is always optional.`,
   });
   await comment.distinguish(true);
 
@@ -200,6 +250,64 @@ export async function createDailyPost(
   }
 }
 
+export async function createCustomChallengePost(input: {
+  creatorName: string;
+  groove: CustomGrooveSpec;
+}): Promise<CreateCustomPostResponse> {
+  const validated = customGrooveSchema.parse(input.groove);
+  const code = encodeCustomGrooveCode(validated);
+  const challenge: CustomChallengeConfig = {
+    ...validated,
+    id: code,
+    creatorName: input.creatorName,
+    code,
+  };
+  const genre = GENRES[validated.genre];
+  const post = await reddit.submitCustomPost({
+    title: `TempoJam Groove: ${validated.title} (${genre.name} • ${validated.bpm} BPM) — by u/${input.creatorName}`,
+    entry: 'default',
+    postData: {
+      kind: 'custom',
+      custom: challenge,
+    },
+    textFallback: {
+      text: `Play "${validated.title}" (${genre.name}, ${validated.bpm} BPM) by u/${input.creatorName} in TempoJam! Code: ${code}`,
+    },
+  });
+
+  let scoreCommentId: string | null = null;
+  try {
+    const scoreThread = await reddit.submitComment({
+      id: post.id,
+      runAs: 'APP',
+      text: `**${CUSTOM_SCORE_THREAD_MARKER}**\n\nChallenge by u/${input.creatorName} (${genre.name} • ${validated.bpm} BPM). Shared scores appear as replies here.`,
+    });
+    await scoreThread.distinguish(true);
+    scoreCommentId = scoreThread.id;
+  } catch (error) {
+    console.error('Failed to initialize the custom groove score thread:', error);
+  }
+
+  const metadata: CustomPostMetadata = {
+    kind: 'custom',
+    postId: post.id,
+    custom: challenge,
+    createdAt: post.createdAt.getTime(),
+    scoreCommentId,
+  };
+  await savePostMetadata(metadata);
+
+  const url = post.permalink
+    ? `https://reddit.com${post.permalink}`
+    : `https://reddit.com/r/${context.subredditName}/comments/${post.id.replace(/^t3_/, '')}`;
+  return {
+    postId: post.id,
+    url,
+    code,
+    challenge,
+  };
+}
+
 export async function initializeCurrentPostScoreThread(): Promise<void> {
   if (!context.postId) return;
   const metadata = await ensureContextPostMetadata();
@@ -209,7 +317,9 @@ export async function initializeCurrentPostScoreThread(): Promise<void> {
   await savePostMetadata({ ...metadata, scoreCommentId });
 }
 
-export function dailyPostConfig(metadata: DailyPostMetadata): DailyConfig {
+export function dailyPostConfig(
+  metadata: DailyPostMetadata
+): DailyConfig {
   return metadata.daily;
 }
 
@@ -223,11 +333,11 @@ export async function cleanupDeletedPost(
   postId: string
 ): Promise<void> {
   const stored = await store.get(postMetadataKey(postId));
-  let metadata: DailyPostMetadata | null = null;
+  let metadata: PostMetadata | null = null;
   if (stored) {
     try {
       const parsed: unknown = JSON.parse(stored);
-      metadata = dailyPostMetadataSchema.parse(parsed);
+      metadata = postMetadataSchema.parse(parsed);
     } catch {
       metadata = null;
     }

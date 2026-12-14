@@ -69,6 +69,8 @@ export class GameOver extends Scene {
     const result = results?.result;
     const isDemo = results?.mode === 'demo';
     const isGhost = results?.mode === 'ghost';
+    const isCustom = results?.mode === 'custom';
+    const isRankedCustom = isCustom && results?.customRanked === true;
     const ghost = results?.ghost;
     const demoIndex = results?.demoIndex ?? 0;
     const demoChallenge = getDemoChallenge(demoIndex);
@@ -91,7 +93,9 @@ export class GameOver extends Scene {
           ? `WORLD TOUR ${demoIndex + 1}/${DEMO_CHALLENGES.length} // ${demoChallenge.name.toUpperCase()}`
           : isGhost && ghost
             ? `GHOST RACE // VS u/${ghost.username.toUpperCase()}`
-            : `${results?.mode === 'practice' ? 'PRACTICE STUDIO' : 'DAILY JAM'} // ${results ? GENRES[results.genre].name.toUpperCase() : 'COMPLETE'}`,
+            : isCustom && results?.customGroove
+              ? `${isRankedCustom ? 'COMMUNITY CHALLENGE' : 'CUSTOM GROOVE'} // ${results.customGroove.title.toUpperCase()}`
+              : `${results?.mode === 'practice' ? 'PRACTICE STUDIO' : 'DAILY JAM'} // ${results ? GENRES[results.genre].name.toUpperCase() : 'COMPLETE'}`,
         {
           fontFamily: FONT_MONO,
           fontSize: compact ? '9px' : '11px',
@@ -303,7 +307,11 @@ export class GameOver extends Scene {
                   ? 'DAILY RANK LOCKED // REPLAYS BUILD MASTERY'
                   : isDemo
                     ? `${GENRES[demoChallenge.genre].name.toUpperCase()} // TIER ${demoChallenge.tier} // UNRANKED`
-                    : 'NO-FAIL PRACTICE COMPLETE';
+                    : isCustom
+                      ? isRankedCustom
+                        ? 'COMMUNITY CHALLENGE COMPLETE'
+                        : 'CUSTOM PLAYTEST COMPLETE'
+                      : 'NO-FAIL PRACTICE COMPLETE';
 
     const status = this.add
       .text(statsLeft, panelTop + panelHeight - (compact ? 30 : 34), statusText.toUpperCase(), {
@@ -355,8 +363,11 @@ export class GameOver extends Scene {
         ? 'Retry Submit'
         : isGhost
           ? 'Rematch Ghost'
-          : results?.mode === 'daily' && appState.bootstrap?.hasRanked
-            ? 'Replay Daily'
+          : (results?.mode === 'daily' || isRankedCustom) &&
+              appState.bootstrap?.hasRanked
+            ? isRankedCustom
+              ? 'Replay Challenge'
+              : 'Replay Daily'
             : 'Play Again';
 
       const primary = createArcadeButton(
@@ -400,7 +411,7 @@ export class GameOver extends Scene {
 
       this.layout.add([primary, menu]);
 
-      if (results?.mode === 'daily') {
+      if (results?.mode === 'daily' || isRankedCustom) {
         const socialY = Math.min(height - 34, buttonY + (compact ? 50 : 56));
         const commentDisabled =
           this.actionBusy ||

@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { createPhrase, expectedOffsetMs } from '../shared/rhythm';
 import {
+  CUSTOM_CHALLENGE_PHRASES,
+  createDefaultCustomGroove,
+  customGrooveToPattern,
+  encodeCustomGrooveCode,
+} from '../shared/customGroove';
+import {
   RETENTION_SECONDS,
+  customPostCooldownKey,
   dailyPostKey,
   ghostsKey,
   leaderboardKey,
@@ -358,5 +365,119 @@ describe('TempoJam tRPC router', () => {
     );
     await cleanupDeletedPost(store, 'daily-post-1');
     expect(await store.get(dailyPostKey('2026-07-15'))).toBeUndefined();
+  });
+
+  it('creates, validates, plays, and cleans up custom community challenge posts without touching dailyPostKey', async () => {
+    const { store, expirations } = createMemoryStore();
+    const groove = createDefaultCustomGroove('bossa');
+    groove.title = 'Rio Sunset';
+    const expectedCode = encodeCustomGrooveCode(groove);
+    await store.set(dailyPostKey('2026-07-15'), 'daily-post-1');
+
+    let postDataPayload: unknown = undefined;
+    let activePostId = 'daily-post-1';
+    let currentUser: { id: string | null; username: string | null } = {
+      id: 'creator-1',
+      username: 'composer',
+    };
+
+    const services: TempoServices = {
+      now: () => new Date('2026-07-15T14:00:00Z'),
+      createRunId: () => '22222222-2222-4222-8222-222222222222',
+      getUser: () => currentUser,
+      getPostId: () => activePostId,
+      getPostData: () => postDataPayload,
+      createCustomPost: async ({ creatorName, groove: validGroove }) => {
+        const challenge = {
+          ...validGroove,
+          id: expectedCode,
+          creatorName,
+          code: expectedCode,
+        };
+        const createdPostId = 'custom-post-42';
+        await store.set(
+          postMetadataKey(createdPostId),
+          JSON.stringify({
+            kind: 'custom',
+            postId: createdPostId,
+            custom: challenge,
+            createdAt: Date.now(),
+            scoreCommentId: null,
+          })
+        );
+        await store.expire(postMetadataKey(createdPostId), RETENTION_SECONDS);
+        return {
+          postId: createdPostId,
+          url: `https://reddit.com/r/tempo_jam/comments/${createdPostId}`,
+          code: expectedCode,
+          challenge,
+        };
+      },
+      store,
+    };
+
+    const caller = createTempoRouter(services).createCaller({});
+    const created = await caller.custom.createPost(groove);
+    expect(created.postId).toBe('custom-post-42');
+    expect(created.code).toBe(expectedCode);
+    expect(expirations.get(postMetadataKey('custom-post-42'))).toBe(
+      RETENTION_SECONDS
+    );
+
+    // Rate-limit blocks immediate second post
+    await expect(caller.custom.createPost(groove)).rejects.toThrow(
+      'wait a minute'
+    );
+
+    // Switch context to the new custom challenge post as a second player
+    activePostId = 'custom-post-42';
+    currentUser = { id: 'player-2', username: 'challenger' };
+    const boot = await caller.game.bootstrap();
+    expect(boot.postKind).toBe('custom');
+    expect(boot.customChallenge?.title).toBe('Rio Sunset');
+    expect(boot.ranked).toBe(true);
+
+    const run = await caller.daily.start();
+    expect(run.ranked).toBe(true);
+    expect(run.postKind).toBe('custom');
+
+    const pattern = customGrooveToPattern(groove);
+    const perfectHits = pattern.events.map((event) => ({
+      voice: event.voice,
+      offsetMs: expectedOffsetMs(pattern, event),
+    }));
+    const logs = Array.from(
+      { length: CUSTOM_CHALLENGE_PHRASES },
+      (_value, phraseIndex) => ({ phraseIndex, hits: perfectHits })
+    );
+    const submit = await caller.daily.submit({
+      runId: run.runId ?? '',
+      logs,
+    });
+    expect(submit.accepted).toBe(true);
+    expect(submit.result.phrasesCleared).toBe(CUSTOM_CHALLENGE_PHRASES);
+    expect(submit.result.accuracy).toBe(100);
+    // Custom challenges do not inflate Daily Weekly cumulative ranking
+    expect(submit.weekly.participantCount).toBe(0);
+    expect(expirations.get(leaderboardKey('custom-post-42'))).toBe(
+      RETENTION_SECONDS
+    );
+    expect(expirations.get(ghostsKey('custom-post-42'))).toBe(
+      RETENTION_SECONDS
+    );
+
+    // Fallback reconstruction via postData when Redis metadata was removed
+    await store.del(postMetadataKey('custom-post-42'));
+    postDataPayload = { kind: 'custom', custom: created.challenge };
+    const bootFromPostData = await caller.game.bootstrap();
+    expect(bootFromPostData.postKind).toBe('custom');
+    expect(bootFromPostData.customChallenge?.code).toBe(expectedCode);
+    // dailyPostKey remains untouched
+    expect(await store.get(dailyPostKey('2026-07-15'))).toBe('daily-post-1');
+
+    // Creator data deletion removes cooldown key
+    currentUser = { id: 'creator-1', username: 'composer' };
+    await caller.privacy.deleteMyData();
+    expect(await store.get(customPostCooldownKey('creator-1'))).toBeUndefined();
   });
 });

@@ -8,6 +8,10 @@ import type {
   PhraseResult,
 } from '../../shared/api';
 import {
+  CUSTOM_CHALLENGE_PHRASES,
+  customGrooveToPattern,
+} from '../../shared/customGroove';
+import {
   DEMO_CHALLENGES,
   GENRES,
   GOOD_WINDOW_MS,
@@ -254,6 +258,14 @@ export class Game extends Phaser.Scene {
       this.options = { ...this.options, genre: started.daily.genre };
       this.performer.setGenre(started.daily.genre);
       this.track.setAccent(GENRES[started.daily.genre].accentColor);
+    } else if (this.options.mode === 'custom' && started?.customChallenge) {
+      this.options = {
+        ...this.options,
+        genre: started.customChallenge.genre,
+        customGroove: started.customChallenge,
+      };
+      this.performer.setGenre(started.customChallenge.genre);
+      this.track.setAccent(GENRES[started.customChallenge.genre].accentColor);
     }
     if (!this.scene.isActive()) return;
     this.startPhrase();
@@ -280,13 +292,19 @@ export class Game extends Phaser.Scene {
           : 17;
     const usesDailyProgression =
       this.options.mode === 'daily' || this.options.mode === 'ghost';
-    this.pattern = createPhrase(
-      this.options.genre,
-      seed,
-      this.phraseIndex,
-      usesDailyProgression ? undefined : this.options.tier,
-      this.options.tempoScale
-    );
+    this.pattern =
+      this.options.mode === 'custom' && this.options.customGroove
+        ? customGrooveToPattern(
+            this.options.customGroove,
+            `custom-${this.phraseIndex}`
+          )
+        : createPhrase(
+            this.options.genre,
+            seed,
+            this.phraseIndex,
+            usesDailyProgression ? undefined : this.options.tier,
+            this.options.tempoScale
+          );
     this.track.setPattern(this.pattern);
     this.updateHud();
 
@@ -753,8 +771,12 @@ export class Game extends Phaser.Scene {
       phraseIndex: this.phraseIndex,
       hits: [...this.phraseHits],
     });
+    const isRankedCustom =
+      this.options.mode === 'custom' && this.options.customRanked === true;
     const isLifeMode =
-      this.options.mode === 'daily' || this.options.mode === 'ghost';
+      this.options.mode === 'daily' ||
+      this.options.mode === 'ghost' ||
+      isRankedCustom;
     this.result = scorePhrase(
       this.pattern,
       this.phraseHits,
@@ -795,6 +817,8 @@ export class Game extends Phaser.Scene {
     const runComplete =
       (isLifeMode && this.result.life <= 0) ||
       this.options.mode === 'demo' ||
+      (this.options.mode === 'custom' &&
+        this.phraseIndex + 1 >= CUSTOM_CHALLENGE_PHRASES) ||
       (this.options.mode === 'practice' &&
         this.phraseIndex + 1 >= PRACTICE_PHRASES);
 
@@ -819,7 +843,10 @@ export class Game extends Phaser.Scene {
     this.audio.cancelScheduled();
     this.phaseText.setText('SESSION COMPLETE');
     const result = summarizeRun(this.result, this.logs.length);
-    if (this.options.mode === 'daily') {
+    if (
+      this.options.mode === 'daily' ||
+      (this.options.mode === 'custom' && this.options.customRanked === true)
+    ) {
       this.cueText.setText('SUBMITTING SCORE…').setAlpha(1);
       await appState.submitDaily(
         this.logs,
@@ -832,6 +859,13 @@ export class Game extends Phaser.Scene {
         result,
         this.options.genre,
         this.options.ghost,
+        this.perfectPhrases
+      );
+    } else if (this.options.mode === 'custom' && this.options.customGroove) {
+      appState.completeCustomPlaytest(
+        result,
+        this.options.genre,
+        this.options.customGroove,
         this.perfectPhrases
       );
     } else if (this.options.mode === 'practice') {
@@ -1459,9 +1493,11 @@ export class Game extends Phaser.Scene {
         ? `TOUR ${(this.options.demoIndex ?? 0) + 1}/${DEMO_CHALLENGES.length}`
         : this.options.mode === 'practice'
           ? `PRACTICE ${this.phraseIndex + 1}/${PRACTICE_PHRASES}`
-          : this.options.mode === 'ghost'
-            ? 'GHOST RACE'
-            : 'DAILY JAM';
+          : this.options.mode === 'custom'
+            ? `${this.options.customRanked ? 'CHALLENGE' : 'CUSTOM'} ${this.phraseIndex + 1}/${CUSTOM_CHALLENGE_PHRASES}`
+            : this.options.mode === 'ghost'
+              ? 'GHOST RACE'
+              : 'DAILY JAM';
     this.phraseText.setText(
       `PHRASE ${(this.phraseIndex + 1).toString().padStart(2, '0')} // ${this.pattern?.bpm ?? GENRES[this.options.genre].baseBpm} BPM // ${modeLabel}`
     );
@@ -1508,7 +1544,9 @@ export class Game extends Phaser.Scene {
     const barWidth = Math.min(width * 0.34, 280);
     const y = compact ? 74 : 84;
     const isLifeMode =
-      this.options.mode === 'daily' || this.options.mode === 'ghost';
+      this.options.mode === 'daily' ||
+      this.options.mode === 'ghost' ||
+      (this.options.mode === 'custom' && this.options.customRanked === true);
     const lifeColor =
       !isLifeMode
         ? COLORS.cyan
@@ -1545,7 +1583,9 @@ export class Game extends Phaser.Scene {
         !isLifeMode
           ? this.options.mode === 'demo'
             ? 'WORLD TOUR // NO-FAIL'
-            : 'PRACTICE // NO-FAIL'
+            : this.options.mode === 'custom'
+              ? 'CUSTOM GROOVE // NO-FAIL'
+              : 'PRACTICE // NO-FAIL'
           : `LIFE // ${Math.round(lifeValue)}`
       )
       .setColor(colorHex(lifeColor));
