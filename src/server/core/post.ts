@@ -1,7 +1,7 @@
 import { context, reddit, redis } from '@devvit/web/server';
 import { z } from 'zod';
 import type { DailyConfig } from '../../shared/api';
-import { GENRES, getDailyConfig } from '../../shared/rhythm';
+import { GENRES, GENRE_ORDER, getDailyConfig } from '../../shared/rhythm';
 import {
   RETENTION_SECONDS,
   dailyPostKey,
@@ -13,7 +13,7 @@ const CREATION_LOCK_MS = 10 * 60 * 1000;
 
 const dailyConfigSchema = z.object({
   dateKey: z.string(),
-  genre: z.enum(['reggae', 'salsa', 'samba', 'cumbia', 'funk', 'afrobeat']),
+  genre: z.enum(GENRE_ORDER),
   seed: z.number(),
   patternVersion: z.string(),
 });

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { DailyConfig, HitEvent, PhraseLog } from './api';
 import {
+  CREW_ATLAS_FRAME_COUNT,
   DEMO_CHALLENGES,
   GENRE_ORDER,
+  GENRES,
   GOOD_WINDOW_MS,
   MAX_LIFE,
   PATTERN_VERSION,
@@ -11,13 +13,15 @@ import {
   getDailyConfig,
   getDemoChallenge,
   getPatternCatalog,
+  mascotFrameNeedsCrop,
   replayRun,
   scorePhrase,
 } from './rhythm';
 
 describe('rhythm content', () => {
-  it('provides a deterministic six-style demo tour across all tiers', () => {
-    expect(DEMO_CHALLENGES).toHaveLength(6);
+  it('provides a deterministic ten-style demo tour across all tiers', () => {
+    expect(DEMO_CHALLENGES).toHaveLength(10);
+    expect(GENRE_ORDER).toHaveLength(10);
     expect(new Set(DEMO_CHALLENGES.map((challenge) => challenge.genre))).toEqual(
       new Set(GENRE_ORDER)
     );
@@ -46,11 +50,18 @@ describe('rhythm content', () => {
     });
   });
 
-  it('provides sixteen curated patterns for every genre', () => {
+  it('provides sixteen non-empty curated patterns and valid mascot frames for every genre', () => {
     GENRE_ORDER.forEach((genre) => {
+      const config = GENRES[genre];
+      expect(config.mascotFrame).toBeGreaterThanOrEqual(0);
+      expect(config.mascotFrame).toBeLessThan(CREW_ATLAS_FRAME_COUNT);
+      expect(mascotFrameNeedsCrop(config.mascotFrame)).toBe(
+        config.mascotFrame === 4
+      );
       const catalog = getPatternCatalog(genre);
       expect(catalog).toHaveLength(16);
       catalog.forEach((pattern) => {
+        expect(pattern.events.length).toBeGreaterThan(0);
         expect(
           pattern.events.every(
             (event) => event.step < pattern.beats * pattern.subdivision

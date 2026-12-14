@@ -14,7 +14,7 @@ import type {
   StreakState,
   SubmitRunResponse,
 } from '../shared/api';
-import { GENRES, getDailyConfig, replayRun } from '../shared/rhythm';
+import { GENRES, GENRE_ORDER, getDailyConfig, replayRun } from '../shared/rhythm';
 import { findOrCreateContextScoreThread } from './core/post';
 import {
   RETENTION_SECONDS,
@@ -114,7 +114,7 @@ const phraseLogSchema = z.object({
 
 const dailyConfigSchema = z.object({
   dateKey: z.string(),
-  genre: z.enum(['reggae', 'salsa', 'samba', 'cumbia', 'funk', 'afrobeat']),
+  genre: z.enum(GENRE_ORDER),
   seed: z.number(),
   patternVersion: z.string(),
 });

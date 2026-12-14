@@ -3,87 +3,11 @@ import type { DrumVoice, GenreId, PatternDefinition } from '../../shared/api';
 import { expectedOffsetMs } from '../../shared/rhythm';
 import type { GradeRank } from '../theme';
 import { DRUM_SAMPLES, type DrumSampleKind } from './drumSamples';
-
-type GenreAudioProfile = {
-  lowPitch: number;
-  lowDecay: number;
-  highPitch: number;
-  highDecay: number;
-  highNoise: number;
-  kickRate: number;
-  snareRate: number;
-  hatRate: number;
-  rootHz: number;
-};
-
-const PROFILES: Record<GenreId, GenreAudioProfile> = {
-  reggae: {
-    lowPitch: 68,
-    lowDecay: 0.28,
-    highPitch: 360,
-    highDecay: 0.08,
-    highNoise: 0.7,
-    kickRate: 0.92,
-    snareRate: 1.08,
-    hatRate: 0.96,
-    rootHz: 110,
-  },
-  salsa: {
-    lowPitch: 128,
-    lowDecay: 0.2,
-    highPitch: 245,
-    highDecay: 0.12,
-    highNoise: 0.22,
-    kickRate: 1.14,
-    snareRate: 1.18,
-    hatRate: 1.08,
-    rootHz: 130.81,
-  },
-  samba: {
-    lowPitch: 76,
-    lowDecay: 0.28,
-    highPitch: 410,
-    highDecay: 0.07,
-    highNoise: 0.78,
-    kickRate: 1.04,
-    snareRate: 1.24,
-    hatRate: 1.15,
-    rootHz: 146.83,
-  },
-  cumbia: {
-    lowPitch: 90,
-    lowDecay: 0.25,
-    highPitch: 272,
-    highDecay: 0.13,
-    highNoise: 0.35,
-    kickRate: 0.98,
-    snareRate: 1.12,
-    hatRate: 1.02,
-    rootHz: 123.47,
-  },
-  funk: {
-    lowPitch: 62,
-    lowDecay: 0.2,
-    highPitch: 210,
-    highDecay: 0.1,
-    highNoise: 0.85,
-    kickRate: 1.0,
-    snareRate: 1.02,
-    hatRate: 1.06,
-    rootHz: 98,
-  },
-  afrobeat: {
-    lowPitch: 68,
-    lowDecay: 0.24,
-    highPitch: 248,
-    highDecay: 0.1,
-    highNoise: 0.74,
-    kickRate: 0.95,
-    snareRate: 1.1,
-    hatRate: 1.12,
-    rootHz: 116.54,
-  },
-};
+import {
+  GENRE_AUDIO_PROFILES,
+  type VoiceKitProfile,
+  getVoiceKitProfile,
+} from './kitProfiles';
 
 export class RhythmAudio {
   private readonly context: AudioContext | null;
@@ -155,63 +79,103 @@ export class RhythmAudio {
     volume = 0.88
   ): void {
     if (!this.context || !this.destination || !this.enabled) return;
-    const profile = PROFILES[genre];
-    const sampleKind = voice === 'low' ? 'kick' : 'snare';
-    const rate = voice === 'low' ? profile.kickRate : profile.snareRate;
-    if (this.playSample(sampleKind, when, volume, rate)) return;
-
-    if (voice === 'low') {
-      const oscillator = this.context.createOscillator();
-      const gain = this.context.createGain();
-      oscillator.type =
-        genre === 'salsa' || genre === 'cumbia' ? 'triangle' : 'sine';
-      oscillator.frequency.setValueAtTime(profile.lowPitch * 1.85, when);
-      oscillator.frequency.exponentialRampToValueAtTime(
-        profile.lowPitch,
-        when + profile.lowDecay
+    const kit = getVoiceKitProfile(genre, voice);
+    let samplePlayed = false;
+    if (kit.mode !== 'synth') {
+      samplePlayed = this.playSample(
+        kit.sampleKind,
+        when,
+        volume * kit.sampleVolume,
+        kit.sampleRate
       );
-      gain.gain.setValueAtTime(volume, when);
-      gain.gain.exponentialRampToValueAtTime(0.001, when + profile.lowDecay);
-      oscillator.connect(gain).connect(this.destination);
-      oscillator.start(when);
-      oscillator.stop(when + profile.lowDecay + 0.02);
-      this.trackSource(oscillator);
+      if (kit.mode === 'sample' && samplePlayed) return;
+    }
+
+    const synthGainScale =
+      kit.mode === 'hybrid' && samplePlayed ? kit.synthVolume : 1;
+    this.synthesizeVoice(voice, kit, when, volume * synthGainScale);
+  }
+
+  private synthesizeVoice(
+    voice: DrumVoice,
+    kit: VoiceKitProfile,
+    when: number,
+    volume: number
+  ): void {
+    if (!this.context || !this.destination) return;
+    if (kit.clapBurst) {
+      this.synthesizeClap(kit, when, volume);
       return;
     }
 
     const oscillator = this.context.createOscillator();
     const tonalGain = this.context.createGain();
-    oscillator.type = 'triangle';
-    oscillator.frequency.setValueAtTime(profile.highPitch, when);
-    tonalGain.gain.setValueAtTime(
-      volume * (1 - profile.highNoise * 0.52),
+    oscillator.type = kit.oscType;
+    oscillator.frequency.setValueAtTime(
+      kit.pitchHz * kit.startPitchMultiplier,
       when
     );
-    tonalGain.gain.exponentialRampToValueAtTime(
-      0.001,
-      when + profile.highDecay
-    );
+    if (kit.startPitchMultiplier !== 1) {
+      oscillator.frequency.exponentialRampToValueAtTime(
+        kit.pitchHz,
+        when + kit.decaySec
+      );
+    }
+    const tonalLevel =
+      voice === 'low'
+        ? volume
+        : volume * Math.max(0.18, 1 - kit.noiseMix * 0.55);
+    tonalGain.gain.setValueAtTime(tonalLevel, when);
+    tonalGain.gain.exponentialRampToValueAtTime(0.001, when + kit.decaySec);
     oscillator.connect(tonalGain).connect(this.destination);
     oscillator.start(when);
-    oscillator.stop(when + profile.highDecay + 0.02);
+    oscillator.stop(when + kit.decaySec + 0.02);
     this.trackSource(oscillator);
+
+    if (kit.noiseMix <= 0) return;
 
     const noise = this.context.createBufferSource();
     const noiseFilter = this.context.createBiquadFilter();
     const noiseGain = this.context.createGain();
     noise.buffer = this.getNoiseBuffer();
-    noiseFilter.type = 'highpass';
-    noiseFilter.frequency.value =
-      genre === 'salsa' || genre === 'cumbia' ? 750 : 1450;
-    noiseGain.gain.setValueAtTime(volume * profile.highNoise, when);
-    noiseGain.gain.exponentialRampToValueAtTime(
-      0.001,
-      when + profile.highDecay
-    );
+    noiseFilter.type = kit.filterType;
+    noiseFilter.frequency.value = kit.filterHz;
+    if (kit.filterType === 'bandpass') noiseFilter.Q.value = 1.4;
+    const noiseDecay = voice === 'low' ? Math.min(0.055, kit.decaySec) : kit.decaySec;
+    noiseGain.gain.setValueAtTime(volume * kit.noiseMix, when);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, when + noiseDecay);
     noise.connect(noiseFilter).connect(noiseGain).connect(this.destination);
     noise.start(when);
-    noise.stop(when + profile.highDecay + 0.02);
+    noise.stop(when + noiseDecay + 0.02);
     this.trackSource(noise);
+  }
+
+  private synthesizeClap(
+    kit: VoiceKitProfile,
+    when: number,
+    volume: number
+  ): void {
+    if (!this.context || !this.destination) return;
+    const offsets = [0, 0.011, 0.022];
+    offsets.forEach((offset, index) => {
+      if (!this.context || !this.destination) return;
+      const start = when + offset;
+      const isTail = index === offsets.length - 1;
+      const duration = isTail ? kit.decaySec : 0.024;
+      const noise = this.context.createBufferSource();
+      const filter = this.context.createBiquadFilter();
+      const gain = this.context.createGain();
+      noise.buffer = this.getNoiseBuffer();
+      filter.type = 'bandpass';
+      filter.frequency.value = kit.filterHz;
+      filter.Q.value = 1.25;
+      gain.gain.setValueAtTime(volume * (isTail ? 0.92 : 0.72), start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + duration);
+      noise.connect(filter).connect(gain).connect(this.destination);
+      noise.start(start);
+      noise.stop(start + duration + 0.015);
+      this.trackSource(noise);
+    });
   }
 
   playTick(accent: boolean, when = this.now): void {
@@ -250,7 +214,7 @@ export class RhythmAudio {
   playPhrasePerfect(genre: GenreId): void {
     if (!this.context || !this.destination || !this.enabled) return;
     const when = this.now;
-    const root = PROFILES[genre].rootHz * 2;
+    const root = GENRE_AUDIO_PROFILES[genre].rootHz * 2;
     const intervals = [1, 1.25, 1.5, 2];
     intervals.forEach((ratio, idx) => {
       if (!this.context || !this.destination) return;
@@ -335,7 +299,7 @@ export class RhythmAudio {
     demonstrate: boolean
   ): void {
     const beatSeconds = 60 / pattern.bpm;
-    const profile = PROFILES[pattern.genre];
+    const profile = GENRE_AUDIO_PROFILES[pattern.genre];
     for (let beat = 0; beat < pattern.beats; beat += 1) {
       this.playTick(beat % 4 === 0, startTime + beat * beatSeconds);
       const shakerSteps = pattern.subdivision === 1 ? 2 : pattern.subdivision;

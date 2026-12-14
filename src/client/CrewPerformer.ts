@@ -1,6 +1,6 @@
 import * as Phaser from 'phaser';
 import type { DrumVoice, GenreId, HitGrade } from '../shared/api';
-import { GENRES } from '../shared/rhythm';
+import { GENRES, mascotFrameNeedsCrop } from '../shared/rhythm';
 import { COLORS, prefersReducedMotion } from './theme';
 
 export class CrewPerformer {
@@ -181,7 +181,10 @@ export class CrewPerformer {
   }
 
   private applyFrameCrop(): void {
-    if (this.genre === 'funk') this.sprite.setCrop(0, 0, 480, 512);
-    else this.sprite.setCrop();
+    if (mascotFrameNeedsCrop(GENRES[this.genre].mascotFrame)) {
+      this.sprite.setCrop(0, 0, 480, 512);
+    } else {
+      this.sprite.setCrop();
+    }
   }
 }

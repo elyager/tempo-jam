@@ -5,7 +5,13 @@ import {
   showToast,
 } from '@devvit/web/client';
 import type { DifficultyTier, GenreId } from '../../shared/api';
-import { GENRE_ORDER, GENRES, getDailyConfig } from '../../shared/rhythm';
+import {
+  DEMO_CHALLENGES,
+  GENRE_ORDER,
+  GENRES,
+  getDailyConfig,
+  mascotFrameNeedsCrop,
+} from '../../shared/rhythm';
 import { RhythmAudio } from '../audio/RhythmAudio';
 import { appState, createDemoSession, type SessionOptions } from '../state';
 import {
@@ -325,7 +331,9 @@ export class MainMenu extends Scene {
       .sprite(rightColX, mascotY, 'crew', config.mascotFrame)
       .setOrigin(0.5, 1)
       .setDisplaySize(mascotSize, mascotSize);
-    if (daily.genre === 'funk') performer.setCrop(0, 0, 480, 512);
+    if (mascotFrameNeedsCrop(config.mascotFrame)) {
+      performer.setCrop(0, 0, 480, 512);
+    }
 
     this.layout.add([
       soundBtn,
@@ -432,7 +440,7 @@ export class MainMenu extends Scene {
       this,
       width / 2,
       Math.min(height - 66, buttonY + (compact ? 54 : 60)),
-      'World Tour // 6 Grooves',
+      `World Tour // ${DEMO_CHALLENGES.length} Grooves`,
       () => this.startSession(createDemoSession(0)),
       {
         width: Math.min(buttonWidth * 2.06, width - 32),
@@ -547,15 +555,24 @@ export class MainMenu extends Scene {
 
     this.layout.add([backBtn, heading, subtitle]);
 
-    // 6-Genre Grid
-    const cols = width < 540 ? 2 : 3;
+    // World percussion grid (10 grooves)
+    const cols = width >= 680 ? 5 : 2;
     const rows = Math.ceil(GENRE_ORDER.length / cols);
-    const gridWidth = Math.min(width - 32, 740);
-    const gap = compact ? 10 : 14;
+    const gridWidth = Math.min(width - 32, cols === 5 ? 840 : 620);
+    const gap = compact ? 8 : 12;
     const cardW = (gridWidth - gap * (cols - 1)) / cols;
-    const cardH = compact ? Math.min(92, height * 0.145) : 106;
     const gridStartX = width / 2 - gridWidth / 2;
-    const gridStartY = headerY + (compact ? 50 : 62);
+    const gridStartY = headerY + (compact ? 48 : 60);
+    const bottomReserve = compact ? 196 : 224;
+    const availableGridH = Math.max(120, height - gridStartY - bottomReserve);
+    const cardH = Math.max(
+      56,
+      Math.min(
+        compact ? 88 : 106,
+        Math.floor((availableGridH - gap * (rows - 1)) / rows)
+      )
+    );
+    const tightCard = cardH < 82;
 
     GENRE_ORDER.forEach((genreId, index) => {
       if (!this.layout) return;
@@ -584,24 +601,30 @@ export class MainMenu extends Scene {
       bg.fillRect(-cardW / 2 + 10, -cardH / 2, cardW * 0.45, 3);
 
       const nameText = this.add
-        .text(-cardW / 2 + 12, -cardH / 2 + (compact ? 22 : 26), genre.name.toUpperCase(), {
-          fontFamily: FONT_DISPLAY,
-          fontSize: compact ? '26px' : '30px',
-          fontStyle: '600',
-          color: colorHex(COLORS.text),
-          letterSpacing: 1.2,
-          resolution: TEXT_RESOLUTION,
-        })
+        .text(
+          -cardW / 2 + 10,
+          -cardH / 2 + (tightCard ? 16 : compact ? 22 : 26),
+          genre.name.toUpperCase(),
+          {
+            fontFamily: FONT_DISPLAY,
+            fontSize: tightCard ? '21px' : cols === 5 ? '24px' : '28px',
+            fontStyle: '600',
+            color: colorHex(COLORS.text),
+            letterSpacing: 1,
+            resolution: TEXT_RESOLUTION,
+          }
+        )
         .setOrigin(0, 0.5);
 
+      const shortOrigin = genre.origin.split(/[,&]/)[0]?.trim() ?? genre.origin;
       const metaText = this.add
         .text(
-          -cardW / 2 + 12,
-          -cardH / 2 + (compact ? 45 : 52),
-          `${genre.baseBpm} BPM • ${genre.origin.split(' ')[0]?.toUpperCase() ?? ''}`,
+          -cardW / 2 + 10,
+          -cardH / 2 + (tightCard ? 33 : compact ? 44 : 52),
+          `${genre.baseBpm} BPM • ${shortOrigin.toUpperCase()}`,
           {
             fontFamily: FONT_MONO,
-            fontSize: compact ? '8px' : '9px',
+            fontSize: tightCard || cols === 5 ? '8px' : '9px',
             color: colorHex(genre.accentColor),
             resolution: TEXT_RESOLUTION,
           }
@@ -610,12 +633,12 @@ export class MainMenu extends Scene {
 
       const bestText = this.add
         .text(
-          -cardW / 2 + 12,
-          cardH / 2 - (compact ? 16 : 18),
+          -cardW / 2 + 10,
+          cardH / 2 - (tightCard ? 12 : compact ? 15 : 18),
           best ? `BEST ${best.grade} • ${best.score.toLocaleString()}` : 'NEW GROOVE',
           {
             fontFamily: FONT_MONO,
-            fontSize: compact ? '8px' : '9px',
+            fontSize: tightCard || cols === 5 ? '8px' : '9px',
             color: colorHex(best ? gradeColor(best.grade) : COLORS.muted),
             resolution: TEXT_RESOLUTION,
           }

@@ -1,5 +1,14 @@
 export type GenreId =
-  'reggae' | 'salsa' | 'samba' | 'cumbia' | 'funk' | 'afrobeat';
+  | 'reggae'
+  | 'salsa'
+  | 'samba'
+  | 'cumbia'
+  | 'funk'
+  | 'afrobeat'
+  | 'bossa'
+  | 'flamenco'
+  | 'reggaeton'
+  | 'jazz';
 
 export type DrumVoice = 'low' | 'high';
 
